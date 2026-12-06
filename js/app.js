@@ -66,34 +66,123 @@ const ic = (n, c) => '<svg class="icon ' + (c || '') + '" viewBox="0 0 24 24" ar
 /* ---------- komunikasi server ---------- */
 let loads = 0;
 function loader(on) { loads = Math.max(0, loads + (on ? 1 : -1)); const el = $('#global-loader'); if (el) el.classList.toggle('hidden', loads === 0); }
+/* ===================== TURBO KLIEN (Fase 3) =====================
+   - Cache SWR 30 dtk: kembali ke menu = instan, data disegarkan diam-diam di latar.
+   - Penggabung (batch): semua BACA pada tik yang sama = 1 POST (maks. 10).
+   - Pra-isi: login/F5 membawa halaman pertama sekaligus. Prefetch: idle + saat kursor/jari mendekat menu.
+   - TULIS tidak pernah diulang otomatis; setelah tulis semua cache ditandai basi. */
+const READ_ = { 'app.ringkasan': 1, 'antrean.list': 1, 'antrean.saya': 1, 'kasir.antrean': 1, 'resep.antrean': 1, 'obat.list': 1, 'jadwal.list': 1, 'reservasi.list': 1, 'tindak.list': 1, 'pasien.list': 1, 'tarif.list': 1, 'dashboard.get': 1, 'stok.mutasi': 1, 'persetujuan.list': 1, 'user.list': 1, 'dokumen.list': 1 };
+const PASIF_ = { 'rme.get': 1, 'rme.saya': 1, 'pasien.cari': 1, 'kasir.tagihan': 1, 'audit.list': 1, 'pengaturan.get': 1, 'backup.daftar': 1, 'dokumen.kunjungan': 1, 'laporan.get': 1, 'dokumen.preview': 1, 'dokumen.pdf': 1, 'laporan.pdf': 1, 'laporan.catat': 1, 'tarif.list': 1 };
+const Cache = {
+  c: {}, inflight: {}, reval: {}, epoch: 0,
+  key(a, p) { return a + '|' + JSON.stringify(p || {}); },
+  hash(d) { const s = JSON.stringify(d); let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return h; },
+  clone(d) { try { return structuredClone(d); } catch (e) { return JSON.parse(JSON.stringify(d)); } },
+  put(a, p, d) { this.c[this.key(a, p)] = { d: d, t: Date.now(), h: this.hash(d) }; this.persist(); },
+  prefill(list) { (list || []).forEach(x => { if (x && x.r && x.r.success && READ_[x.a]) this.put(x.a, x.p, x.r.data); }); },
+  invalidate() { this.epoch++; Object.keys(this.c).forEach(k => { this.c[k].dead = true; }); },
+  clear() { this.c = {}; this.inflight = {}; this.reval = {}; this.epoch++; try { Object.keys(sessionStorage).filter(k => k.indexOf('swr_') === 0).forEach(k => sessionStorage.removeItem(k)); } catch (e) { } },
+  persist: debounce(function () {
+    try { if (!S.user) return; const o = {}; Object.keys(Cache.c).filter(k => !Cache.c[k].dead).sort((a, b) => Cache.c[b].t - Cache.c[a].t).slice(0, 30).forEach(k => { o[k] = Cache.c[k]; }); sessionStorage.setItem('swr_' + S.user.user_id, JSON.stringify(o)); } catch (e) { }
+  }, 1200),
+  restore(uid) { try { const o = JSON.parse(sessionStorage.getItem('swr_' + uid) || '{}'); Object.keys(o).forEach(k => { o[k].stale = true; Cache.c[k] = o[k]; }); } catch (e) { } },
+  network(a, p, opt) {
+    const k = this.key(a, p); if (this.inflight[k]) return this.inflight[k].then(d => this.clone(d));
+    const ep = this.epoch, self = this;
+    const pr = A0(a, p, opt).then(d => { delete self.inflight[k]; if (ep === self.epoch) self.put(a, p, d); return d; }, er => { delete self.inflight[k]; throw er; });
+    this.inflight[k] = pr; return pr.then(d => self.clone(d));
+  },
+  revalidate(a, p) {
+    const k = this.key(a, p); if (this.inflight[k] || this.reval[k]) return;
+    const old = this.c[k], ep = this.epoch, self = this; this.reval[k] = 1;
+    A0(a, p, { quiet: true, silent: true }).then(d => { delete self.reval[k]; if (ep !== self.epoch) return; const h = self.hash(d); self.put(a, p, d); if (!old || old.h !== h) self.refresh(); }).catch(() => { delete self.reval[k]; });
+  },
+  refresh: debounce(function () {                       // gambar ulang halaman aktif bila AMAN (tanpa menghapus ketikan/pilihan pengguna)
+    if (!S.user || !S.page || S.modals.length) return;
+    const safe = Cache.AMAN[S.page]; if (!(typeof safe === 'function' ? safe() : safe)) return;
+    const ae = document.activeElement; if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && $('#view') && $('#view').contains(ae)) return;
+    const q = $('#p-q'); if (q && q.value) return;
+    const y = window.scrollY; navigateTo(S.page, S.params, { silent: true }).then(() => window.scrollTo(0, y));
+  }, 150),
+  AMAN: { dashboard: 1, antrean: 1, farmasi: 1, inventaris: 1, jadwal: 1, tindak: 1, dokumen: 1, portal: 1, admin: 1, pasien: 1, kasir: () => !S.ksSel },
+  prefetch(list) { (list || []).forEach(x => { const k = Cache.key(x[0], x[1]), e = Cache.c[k]; if (e && !e.dead) return; if (Cache.inflight[k]) return; Cache.network(x[0], x[1], { quiet: true }).catch(() => { }); }); }
+};
+const PREFETCH = {
+  dashboard: () => (S.dash && S.dash.rentang === 'kustom') ? [] : [['dashboard.get', { rentang: (S.dash && S.dash.rentang) || 'hari' }]],
+  antrean: () => [['antrean.list', {}]], rme: () => [['antrean.list', {}]], pasien: () => [['pasien.list', { q: '' }]], farmasi: () => [['resep.antrean', {}]],
+  kasir: () => [['kasir.antrean', {}]], inventaris: () => [['obat.list', {}]], jadwal: () => [['jadwal.list', {}], ['reservasi.list', { dari: todayStr(), sampai: todayStr(30) }]],
+  tindak: () => [['tindak.list', {}]], dokumen: () => [['dokumen.list', {}]], admin: () => [['persetujuan.list', {}]], portal: () => [['antrean.saya', {}]]
+};
+function prefetchHalaman(id) { const f = PREFETCH[id]; if (f) Cache.prefetch(f()); }
+function prefetchIdle() { const ids = navFor().map(n => n.id).slice(0, 5), f = () => ids.forEach(prefetchHalaman); if (window.requestIdleCallback) requestIdleCallback(f, { timeout: 2500 }); else setTimeout(f, 900); }
+['mouseover', 'touchstart', 'focusin'].forEach(ev => document.addEventListener(ev, e => { const b = e.target.closest && e.target.closest('.nav-item[data-page]'); if (b) prefetchHalaman(b.dataset.page); }, { passive: true }));
+S.lastInput = Date.now();
+['pointerdown', 'keydown', 'touchstart', 'wheel'].forEach(ev => document.addEventListener(ev, () => { S.lastInput = Date.now(); }, { passive: true }));
+addEventListener('pagehide', () => { try { Cache.persist(); } catch (e) { } });
+
 function rpc(fn, args, quiet) {
-  /* Adaptor REST (GitHub Pages): menggantikan pemanggil bawaan Apps Script.
-     POST text/plain agar tanpa preflight CORS. Hanya panggilan baca-aman
-     (bootstrap/sessionCheck) yang diulang otomatis; TULIS tidak pernah diulang. */
-  const cfg = window.APP_CONFIG || {};
-  const url = cfg.GAS_URL;
-  const ulangOk = fn === 'bootstrap' || fn === 'sessionCheck';
-  const kirim = async () => {
+  /* Adaptor REST (GitHub Pages) menggantikan pemanggil bawaan Apps Script. POST text/plain = tanpa preflight CORS. */
+  const cfg = window.APP_CONFIG || {}, url = cfg.GAS_URL;
+  const PRA = fn === 'loginStaf' || fn === 'loginPasien' || fn === 'sessionCheck';
+  const post = async (body) => {
     if (!url || /XXXX/.test(url)) throw new Error('GAS_URL belum diisi di js/config.js.');
     const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 45000);
     try {
-      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ fn: fn, args: args || [] }), signal: ctl.signal, redirect: 'follow' });
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), signal: ctl.signal, redirect: 'follow' });
       if (!res.ok) throw new Error('Server membalas ' + res.status + '.');
-      return await res.json();
+      const r = await res.json();
+      if (r && r.tokenBaru && S.token) { S.token = r.tokenBaru; store('sim_token', r.tokenBaru); }   // sesi geser (token HMAC)
+      if (r && r.pre) Cache.prefill(r.pre);
+      return r;
     } finally { clearTimeout(tm); }
   };
+  const ulang = async (body, boleh) => { try { return await post(body); } catch (e) { if (!boleh) throw e; return await post(body); } };
+  const galat = e => new Error(e && e.name === 'AbortError' ? 'Server terlalu lama menjawab. Coba lagi.' : ((e && e.message) || 'Gagal terhubung ke server.'));
+  if (fn === 'api' && READ_[args[1]]) {                  // BACA: digabung per tik
+    if (!rpc.q) { rpc.q = []; setTimeout(rpc.flush, 0); }
+    return new Promise((resolve, reject) => rpc.q.push({ a: args, quiet: quiet, resolve: resolve, reject: reject }));
+  }
   return (async () => {
     if (!quiet) loader(true);
-    try {
-      try { return await kirim(); }
-      catch (e) { if (!ulangOk) throw e; return await kirim(); }
-    } catch (e) {
-      throw new Error(e && e.name === 'AbortError' ? 'Server terlalu lama menjawab. Coba lagi.' : ((e && e.message) || 'Gagal terhubung ke server.'));
-    } finally { if (!quiet) loader(false); }
+    try { return await ulang({ fn: fn, args: args || [], pre: PRA ? 1 : 0 }, fn === 'bootstrap' || fn === 'sessionCheck' || fn === 'hangat'); }
+    catch (e) { throw galat(e); }
+    finally { if (!quiet) loader(false); }
   })();
+  /* flush dipasang di bawah agar memakai closure yang sama */
 }
+rpc.q = null;
+rpc.flush = function () {
+  const q = rpc.q; rpc.q = null; if (!q || !q.length) return;
+  const cfg = window.APP_CONFIG || {}, url = cfg.GAS_URL;
+  const kirim = async (paket) => {
+    const diam = paket.every(x => x.quiet); if (!diam) loader(true);
+    try {
+      if (!url || /XXXX/.test(url)) throw new Error('GAS_URL belum diisi di js/config.js.');
+      const body = paket.length === 1 ? { fn: 'api', args: paket[0].a } : { fn: 'apiBatch', args: [paket[0].a[0], paket.map(x => [x.a[1], x.a[2]])] };
+      const coba = async () => {
+        const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 45000);
+        try {
+          const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), signal: ctl.signal, redirect: 'follow' });
+          if (!res.ok) throw new Error('Server membalas ' + res.status + '.');
+          const r = await res.json();
+          if (r && r.tokenBaru && S.token) { S.token = r.tokenBaru; store('sim_token', r.tokenBaru); }
+          return r;
+        } finally { clearTimeout(tm); }
+      };
+      let r; try { r = await coba(); } catch (e) { r = await coba(); }       // BACA aman diulang 1x
+      if (paket.length === 1) paket[0].resolve(r);
+      else if (r && r.success && Array.isArray(r.data)) paket.forEach((x, i) => x.resolve(r.data[i] || { success: false, message: 'Respons batch tidak lengkap.' }));
+      else paket.forEach(x => x.resolve(r && r.code === 'AUTH' ? r : { success: false, message: (r && r.message) || 'Gagal memuat.' }));
+    } catch (e) {
+      const er = new Error(e && e.name === 'AbortError' ? 'Server terlalu lama menjawab. Coba lagi.' : ((e && e.message) || 'Gagal terhubung ke server.'));
+      paket.forEach(x => x.reject(er));
+    } finally { if (!diam) loader(false); }
+  };
+  for (let i = 0; i < q.length; i += 10) kirim(q.slice(i, i + 10));
+};
+
 /* A(): panggil aksi terproteksi. Sukses → data. Gagal → toast + lempar {handled:true}. */
-async function A(action, payload, opt) {
+async function A0(action, payload, opt) {
   opt = opt || {};
   let r;
   try { r = await rpc('api', [S.token, action, payload || {}], opt.quiet); }
@@ -103,10 +192,28 @@ async function A(action, payload, opt) {
   if (!opt.silent && !opt.quiet) toast((r && r.message) || 'Terjadi kesalahan.', 'err');
   const er = new Error((r && r.message) || 'Terjadi kesalahan.'); er.handled = true; er.msg = er.message; throw er;
 }
+async function A(action, payload, opt) {
+  opt = opt || {}; payload = payload || {};
+  let fresh = !!opt.fresh, kirim = payload;
+  if (payload._fresh) { fresh = true; payload = Object.assign({}, payload); delete payload._fresh; kirim = Object.assign({}, payload, { _fresh: true }); }
+  if (!READ_[action]) {                                   // bukan baca-ter-cache: TULIS (atau baca pasif)
+    const out = await A0(action, kirim, opt);
+    if (!PASIF_[action]) Cache.invalidate();              // setelah tulis: tak ada data basi yang boleh tampil
+    return out;
+  }
+  const k = Cache.key(action, payload), e = Cache.c[k];
+  if (e && !e.dead && !fresh) {
+    const umur = Date.now() - e.t;
+    if (opt.quiet) { if (umur < 5000) return Cache.clone(e.d); }          // polling tetap ambil baru (kecuali baru saja diisi)
+    else { if (umur > 30000 || e.stale) Cache.revalidate(action, payload); return Cache.clone(e.d); }
+  }
+  if (fresh) { const ep = Cache.epoch, d = await A0(action, kirim, opt); if (ep === Cache.epoch) Cache.put(action, payload, d); return d; }
+  return Cache.network(action, payload, opt);
+}
 /* AM(): sama seperti A tetapi mengembalikan pesan server juga */
 async function AM(action, payload) {
   const r = await rpc('api', [S.token, action, payload || {}]).catch(e => { toast(e.message, 'err'); const er = new Error(e.message); er.handled = true; throw er; });
-  if (r && r.success) return { data: r.data, message: r.message };
+  if (r && r.success) { Cache.invalidate(); return { data: r.data, message: r.message }; }
   if (r && r.code === 'AUTH') { sessionEnd('Sesi berakhir. Silakan masuk kembali.'); const er = new Error('auth'); er.handled = true; throw er; }
   toast((r && r.message) || 'Terjadi kesalahan.', 'err'); const er = new Error((r && r.message) || 'x'); er.handled = true; throw er;
 }
@@ -162,7 +269,7 @@ function opts(arr, sel, ph) { return (ph !== undefined ? '<option value="">' + e
 function val(root, sel) { const el = $(sel, root); return el ? el.value : ''; }
 function formData(root) { const o = {}; $$('[data-f]', root).forEach(el => { o[el.dataset.f] = el.type === 'checkbox' ? (el.checked ? 'ya' : 'tidak') : el.value; }); return o; }
 function setErr(root, key, msg) { const el = $('[data-f="' + key + '"]', root); if (el) { el.classList.toggle('err', !!msg); } }
-function addTimer(fn, ms) { const t = setInterval(() => { if (document.hidden) return; fn(); }, ms); S.timers.push(t); return t; }
+function addTimer(fn, ms) { let n = 0; const t = setInterval(() => { if (document.hidden) return; n++; if (Date.now() - S.lastInput > 120000 && n % 3) return; fn(); }, ms); S.timers.push(t); return t; }   /* adaptif: diam > 2 mnt → 1/3 frekuensi */
 function clearTimers() { S.timers.forEach(clearInterval); S.timers = []; S.charts.forEach(c => { try { c.destroy(); } catch (e) { } }); S.charts = []; }
 function dl(name, blob) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
 function b64blob(b64, type) { const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Blob([u], { type: type }); }
@@ -214,7 +321,7 @@ const defaultPage = () => ({ super_admin: 'dashboard', dokter: 'antrean', apotek
 function pageTitle(id) { const n = NAV.find(x => x.id === id); if (id === 'rme' && S.user.peran === 'perawat') return 'Tanda Vital Pasien'; return n ? n.t : 'Klinik Pro'; }
 
 /* navigateTo — satu-satunya cara berpindah halaman (tanpa ?page=, aman untuk iframe Blogger) */
-async function navigateTo(id, params) {
+async function navigateTo(id, params, opt) {
   if (!S.user) return renderLogin();
   if (!navFor().some(n => n.id === id)) id = defaultPage();
   clearTimers();
@@ -224,8 +331,7 @@ async function navigateTo(id, params) {
   const tt = $('#tb-title'); if (tt) tt.textContent = pageTitle(id);
   closeSidebar();
   const v = $('#view'); if (!v) return;
-  v.innerHTML = '<div class="card card-b">' + skeleton(5) + '</div>';
-  window.scrollTo(0, 0);
+  if (!(opt && opt.silent)) { v.innerHTML = '<div class="card card-b">' + skeleton(5) + '</div>'; window.scrollTo(0, 0); }
   try { await PAGES[id](v, S.params); }
   catch (e) { if (S.page === id && (!e || !e.handled)) v.innerHTML = '<div class="card card-b">' + empty('Gagal memuat halaman: ' + ((e && e.message) || 'kesalahan tidak diketahui'), 'alert') + '<div class="center"><button class="btn" data-act="reload">Coba lagi</button></div></div>'; else if (S.page === id && e && e.handled) v.innerHTML = '<div class="card card-b">' + empty('Halaman tidak dapat dimuat.', 'alert') + '<div class="center"><button class="btn" data-act="reload">Coba lagi</button></div></div>'; }
 }
@@ -251,7 +357,7 @@ function buildShell() {
     '<button class="btn ghost icon-only" id="btn-theme" data-act="theme"></button></header>' +
     '<main class="content" id="view" tabindex="-1"></main></div></div>';
   applyTheme(document.documentElement.getAttribute('data-theme') || 'light');
-  if (S.user.peran !== 'pasien') { refreshRing(); S.ringTimer && clearInterval(S.ringTimer); S.ringTimer = setInterval(() => { if (!document.hidden && S.user) refreshRing(); }, 30000); }
+  if (S.user.peran !== 'pasien') { refreshRing(); S.ringTimer && clearInterval(S.ringTimer); let rn = 0; S.ringTimer = setInterval(() => { if (document.hidden || !S.user) return; rn++; if (Date.now() - S.lastInput > 120000 && rn % 3) return; refreshRing(); }, 30000); prefetchIdle(); }
 }
 ACT.theme = () => applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
 async function refreshRing() {
@@ -275,14 +381,14 @@ ACT.akun = () => {
 
 /* ---------- sesi ---------- */
 function sessionEnd(msg) {
-  S.token = null; S.user = null; store('sim_token', null); store('sim_user', null); store('sim_page', null);
+  S.token = null; S.user = null; store('sim_token', null); store('sim_user', null); store('sim_page', null); store('sim_info', null); Cache.clear();
   clearTimers(); S.ringTimer && clearInterval(S.ringTimer); S.modals.slice().forEach(m => m.close());
   renderLogin(); if (msg) toast(msg, 'warn');
 }
 async function doLogout() { try { await rpc('logout', [S.token]); } catch (e) { } sessionEnd('Anda telah keluar.'); }
 function startSession(d) {
   S.token = d.token; S.user = d.user; S.info = d.info || S.info; S.demo = !!d.demo;
-  store('sim_token', d.token); store('sim_user', JSON.stringify(d.user));
+  store('sim_token', d.token); store('sim_user', JSON.stringify(d.user)); store('sim_info', JSON.stringify(S.info || {}));
   buildShell(); navigateTo(defaultPage());
 }
 
@@ -375,6 +481,7 @@ PAGES.dashboard = async function (v) {
   S.dash = S.dash || { rentang: 'hari', dari: todayStr(-7), sampai: todayStr() };
   const draw = async () => {
     const q = { rentang: S.dash.rentang }; if (S.dash.rentang === 'kustom') { q.dari = S.dash.dari; q.sampai = S.dash.sampai; }
+    if (S.dashFresh) { q._fresh = true; S.dashFresh = false; }
     const d = await A('dashboard.get', q);
     if (S.page !== 'dashboard') return;
     $('#dash-body').innerHTML = dashHtml(d); dashCharts(d);
@@ -389,7 +496,7 @@ PAGES.dashboard = async function (v) {
 };
 ACT.drange = d => { S.dash.rentang = d.r; $$('#dash-seg button').forEach(b => b.classList.toggle('active', b.dataset.r === d.r)); $('#dash-custom').classList.toggle('hidden', d.r !== 'kustom'); if (d.r !== 'kustom') return S.dashDraw(); };
 ACT.dterap = () => { S.dash.dari = $('#dd-dari').value; S.dash.sampai = $('#dd-sampai').value; return S.dashDraw(); };
-ACT.dreload = () => S.dashDraw();
+ACT.dreload = () => { S.dashFresh = true; return S.dashDraw(); };
 const delta = p => (p === null || p === undefined) ? '' : '<span class="delta ' + (p >= 0 ? 'up' : 'down') + '">' + (p >= 0 ? '▲ ' : '▼ ') + Math.abs(p) + '% vs periode sebelumnya</span>';
 function dashHtml(d) {
   const k = d.kunjungan, o = d.omzet, t = d.tunggu, f = d.farmasi, pct = k.target ? Math.min(100, Math.round(k.total / k.target * 100)) : 0;
@@ -1045,8 +1152,19 @@ PAGES.portal = async function (v) {
   initTheme();
   try {
     const t = store('sim_token');
+    const su = store('sim_user');
+    if (t && su) {                                           // F5: gambar shell + halaman dari data tersimpan, verifikasi sesi di latar
+      let u = null; try { u = JSON.parse(su); } catch (e) { }
+      if (u && u.peran) {
+        S.token = t; S.user = u; try { S.info = JSON.parse(store('sim_info') || '{}'); } catch (e) { S.info = {}; }
+        Cache.restore(u.user_id); buildShell();
+        const pg0 = store('sim_page'); navigateTo(pg0 && navFor().some(n => n.id === pg0) ? pg0 : defaultPage());
+        rpc('sessionCheck', [t], true).then(r => { if (r && r.success) { S.user = r.data.user; S.info = r.data.info || S.info; } else if (r && /^Sesi/.test(r.message || '')) sessionEnd('Sesi berakhir. Silakan masuk kembali.'); }).catch(() => { });
+        return;
+      }
+    }
     if (t) { const r = await rpc('sessionCheck', [t]); if (r && r.success) { S.token = t; S.user = r.data.user; S.info = r.data.info || {}; buildShell(); const pg = store('sim_page'); navigateTo(pg && navFor().some(n => n.id === pg) ? pg : defaultPage()); return; } store('sim_token', null); }
-    const b = await rpc('bootstrap', []); S.info = (b && b.data) || {}; renderLogin();
+    const b = await rpc('bootstrap', []); S.info = (b && b.data) || {}; renderLogin(); rpc('hangat', [], true).catch(() => { });
   } catch (e) { S.info = {}; renderLogin(); toast('Tidak dapat terhubung ke server: ' + e.message, 'err'); }
 })();
 window.navigateTo = navigateTo;
