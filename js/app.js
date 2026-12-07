@@ -71,8 +71,8 @@ function loader(on) { loads = Math.max(0, loads + (on ? 1 : -1)); const el = $('
    - Penggabung (batch): semua BACA pada tik yang sama = 1 POST (maks. 10).
    - Pra-isi: login/F5 membawa halaman pertama sekaligus. Prefetch: idle + saat kursor/jari mendekat menu.
    - TULIS tidak pernah diulang otomatis; setelah tulis semua cache ditandai basi. */
-const READ_ = { 'app.ringkasan': 1, 'antrean.list': 1, 'antrean.saya': 1, 'kasir.antrean': 1, 'resep.antrean': 1, 'obat.list': 1, 'jadwal.list': 1, 'reservasi.list': 1, 'tindak.list': 1, 'pasien.list': 1, 'tarif.list': 1, 'dashboard.get': 1, 'stok.mutasi': 1, 'persetujuan.list': 1, 'user.list': 1, 'dokumen.list': 1 };
-const PASIF_ = { 'rme.get': 1, 'rme.saya': 1, 'pasien.cari': 1, 'kasir.tagihan': 1, 'audit.list': 1, 'pengaturan.get': 1, 'backup.daftar': 1, 'dokumen.kunjungan': 1, 'laporan.get': 1, 'dokumen.preview': 1, 'dokumen.pdf': 1, 'laporan.pdf': 1, 'laporan.catat': 1, 'tarif.list': 1 };
+const READ_ = { 'app.ringkasan': 1, 'antrean.list': 1, 'antrean.saya': 1, 'kasir.antrean': 1, 'resep.antrean': 1, 'obat.list': 1, 'jadwal.list': 1, 'reservasi.list': 1, 'tindak.list': 1, 'pasien.list': 1, 'tarif.list': 1, 'dashboard.get': 1, 'stok.mutasi': 1, 'persetujuan.list': 1, 'user.list': 1, 'dokumen.list': 1, 'lab.master': 1, 'lab.antrean': 1 };
+const PASIF_ = { 'rme.get': 1, 'rme.saya': 1, 'pasien.cari': 1, 'kasir.tagihan': 1, 'audit.list': 1, 'pengaturan.get': 1, 'backup.daftar': 1, 'dokumen.kunjungan': 1, 'laporan.get': 1, 'dokumen.preview': 1, 'dokumen.pdf': 1, 'laporan.pdf': 1, 'laporan.catat': 1, 'tarif.list': 1, 'lab.detail': 1, 'lab.kunjungan': 1 };
 const Cache = {
   c: {}, inflight: {}, reval: {}, epoch: 0,
   key(a, p) { return a + '|' + JSON.stringify(p || {}); },
@@ -104,14 +104,14 @@ const Cache = {
     const q = $('#p-q'); if (q && q.value) return;
     const y = window.scrollY; navigateTo(S.page, S.params, { silent: true }).then(() => window.scrollTo(0, y));
   }, 150),
-  AMAN: { dashboard: 1, antrean: 1, farmasi: 1, inventaris: 1, jadwal: 1, tindak: 1, dokumen: 1, portal: 1, admin: 1, pasien: 1, kasir: () => !S.ksSel },
+  AMAN: { lab: 1, dashboard: 1, antrean: 1, farmasi: 1, inventaris: 1, jadwal: 1, tindak: 1, dokumen: 1, portal: 1, admin: 1, pasien: 1, kasir: () => !S.ksSel },
   prefetch(list) { (list || []).forEach(x => { const k = Cache.key(x[0], x[1]), e = Cache.c[k]; if (e && !e.dead) return; if (Cache.inflight[k]) return; Cache.network(x[0], x[1], { quiet: true }).catch(() => { }); }); }
 };
 const PREFETCH = {
   dashboard: () => (S.dash && S.dash.rentang === 'kustom') ? [] : [['dashboard.get', { rentang: (S.dash && S.dash.rentang) || 'hari' }]],
   antrean: () => [['antrean.list', {}]], rme: () => [['antrean.list', {}]], pasien: () => [['pasien.list', { q: '' }]], farmasi: () => [['resep.antrean', {}]],
   kasir: () => [['kasir.antrean', {}]], inventaris: () => [['obat.list', {}]], jadwal: () => [['jadwal.list', {}], ['reservasi.list', { dari: todayStr(), sampai: todayStr(30) }]],
-  tindak: () => [['tindak.list', {}]], dokumen: () => [['dokumen.list', {}]], admin: () => [['persetujuan.list', {}]], portal: () => [['antrean.saya', {}]]
+  tindak: () => [['tindak.list', {}]], lab: () => [['lab.antrean', { tampil: 'buka' }]], dokumen: () => [['dokumen.list', {}]], admin: () => [['persetujuan.list', {}]], portal: () => [['antrean.saya', {}]]
 };
 function prefetchHalaman(id) { const f = PREFETCH[id]; if (f) Cache.prefetch(f()); }
 function prefetchIdle() { const ids = navFor().map(n => n.id).slice(0, 5), f = () => ids.forEach(prefetchHalaman); if (window.requestIdleCallback) requestIdleCallback(f, { timeout: 2500 }); else setTimeout(f, 900); }
@@ -1144,6 +1144,173 @@ PAGES.portal = async function (v) {
   };
   await draw(); addTimer(() => draw(true).catch(() => { }), 10000);
 };
+
+/* ============================================================
+   MODUL LABORATORIUM (Fase 4) — ditambahkan tanpa mengubah halaman lama:
+   menu baru (setelah RME, sebelum Farmasi), panel "Order lab" di RME, peringatan di Kasir.
+   ============================================================ */
+NAV.splice(NAV.findIndex(n => n.id === 'farmasi'), 0, { id: 'lab', t: 'Laboratorium', i: 'flask', r: [SA, DR, PR], g: 'Layanan' });
+const LAB_STATUS = { menunggu: ['Menunggu', 'warn'], sampel_diambil: ['Sampel diambil', 'info'], selesai: ['Selesai', 'ok'], batal: ['Batal', 'err'] };
+const labSt = s => { const x = LAB_STATUS[s] || [s, 'idle']; return badge(x[0], x[1]); };
+const labFlagB = f => f === 'H' ? '<span class="badge b-err" title="Di atas rujukan">H ▲</span>' : f === 'L' ? '<span class="badge b-info" title="Di bawah rujukan">L ▼</span>' : f === 'A' ? '<span class="badge b-err">Abnormal</span>' : f === 'N' ? '<span class="badge b-ok">N</span>' : '';
+function labFlagLokal(p, v) {                       // sorotan langsung saat mengetik (penentu akhir tetap server)
+  if (v === '' || v === null || v === undefined) return '';
+  if (p.tipe === 'angka') { const n = parseFloat(String(v).replace(',', '.')); if (isNaN(n)) return ''; if (p.lo !== '' && n < p.lo) return 'L'; if (p.hi !== '' && n > p.hi) return 'H'; return (p.lo === '' && p.hi === '') ? '' : 'N'; }
+  const ref = String(p.normal || '').trim().toLowerCase(); if (!ref) return ''; return String(v).trim().toLowerCase() === ref ? 'N' : 'A';
+}
+
+PAGES.lab = async function (v) {
+  const peran = S.user.peran, kerja = peran === PR || peran === SA, admin = peran === SA;
+  S.lbTimer = false; S.lb = S.lb || { tab: 'buka' }; if (S.lb.tab === 'master' && !admin) S.lb.tab = 'buka';
+  v.innerHTML = '<div class="page-head"><div><h1>Laboratorium</h1><div class="sub">Daftar kerja pemeriksaan: ambil sampel → isi hasil → hasil muncul di RME dokter dan tercetak di resume.</div></div></div>' +
+    '<div class="grid g-kpi" id="lb-k" style="margin-bottom:14px"></div>' +
+    '<div class="tabs"><button class="tab" data-act="lbtab" data-t="buka">Daftar kerja</button><button class="tab" data-act="lbtab" data-t="selesai">Selesai</button>' + (admin ? '<button class="tab" data-act="lbtab" data-t="master">Master pemeriksaan</button>' : '') + '</div><div id="lb-body"></div>';
+  await labDraw();
+};
+ACT.lbtab = d => { S.lb.tab = d.t; labDraw(); };
+async function labDraw(quiet) {
+  const b = $('#lb-body'); if (!b) return;
+  $$('.tabs .tab').forEach(x => x.classList.toggle('active', x.dataset.t === S.lb.tab));
+  if (S.lb.tab === 'master') { $('#lb-k').innerHTML = ''; return labMaster(b); }
+  const d = await A('lab.antrean', { tampil: S.lb.tab }, { quiet: !!quiet }); if (S.page !== 'lab') return; S.labD = d;
+  const st = d.stats;
+  $('#lb-k').innerHTML = [['Menunggu sampel', st.menunggu, 'warn'], ['Sampel diambil (isi hasil)', st.sampel_diambil, 'info'], ['Selesai hari ini', st.selesai_hari_ini, 'ok']].map(x => '<div class="card kpi" style="padding:12px 16px"><div class="lbl">' + x[0] + '</div><div class="val" style="font-size:24px">' + x[1] + '</div></div>').join('');
+  const peran = S.user.peran, kerja = peran === PR || peran === SA;
+  b.innerHTML = '<div class="card"><div class="card-b flush">' + table([
+    { h: 'No. order', cls: 'mono nowrap', f: r => esc(r.no_order) + '<div class="small muted">' + esc(String(r.waktu_order).slice(11, 16)) + '</div>' },
+    { h: 'Pasien', f: r => '<b>' + esc(r.nama) + '</b> <span class="muted small">' + esc(r.umur) + ' th · ' + esc(r.jk) + '</span><div class="small muted mono">' + esc(r.no_rm) + '</div>' },
+    { h: 'Pemeriksaan', f: r => '<b>' + esc(r.pemeriksaan) + '</b><div class="small muted">' + esc(r.kelompok) + ' · sampel: ' + esc(r.jenis_sampel || r.sampel) + '</div>' + (r.catatan_klinis ? '<div class="small muted">Klinis: ' + esc(r.catatan_klinis) + '</div>' : '') },
+    { h: 'Dokter', f: r => esc(r.dokter) },
+    { h: 'Status', f: r => labSt(r.status) },
+    { h: 'Aksi', cls: 'right nowrap', f: (r, i) => {
+      const a = [];
+      if (kerja && r.status === 'menunggu') a.push('<button class="btn sm primary" data-act="lbsampel" data-i="' + i + '">Ambil sampel</button>');
+      if (kerja && r.status === 'sampel_diambil') a.push('<button class="btn sm primary" data-act="lbhasil" data-i="' + i + '">Isi hasil</button>');
+      if (r.status === 'selesai') { a.push('<button class="btn sm" data-act="lbhasil" data-i="' + i + '">' + ic('eye', 'sm') + 'Lihat</button>'); a.push('<button class="btn sm icon-only" data-act="lbcetak" data-i="' + i + '" aria-label="Cetak hasil">' + ic('print', 'sm') + '</button>'); if (peran === SA) a.push('<button class="btn sm" data-act="lbbuka" data-i="' + i + '">Buka kembali</button>'); }
+      if ((r.status === 'menunggu' && (peran === SA || peran === DR)) || (r.status === 'sampel_diambil' && peran === SA)) a.push('<button class="btn sm icon-only" data-act="lbbatal" data-i="' + i + '" aria-label="Batalkan order">' + ic('x', 'sm') + '</button>');
+      return a.join(' ');
+    } }
+  ], d.rows, { empty: S.lb.tab === 'buka' ? 'Tidak ada pemeriksaan yang menunggu.' : 'Belum ada hasil selesai pada periode ini.' }) + '</div></div>';
+  if (S.lb.tab === 'buka' && !S.lbTimer) { S.lbTimer = true; addTimer(() => { if (S.page === 'lab' && S.lb.tab === 'buka' && !S.modals.length) labDraw(true).catch(() => { }); }, 15000); }
+}
+ACT.lbsampel = d => {
+  const r = S.labD.rows[+d.i];
+  modal({ title: 'Ambil Sampel — ' + r.no_order, body: '<p style="margin-bottom:10px"><b>' + esc(r.nama) + '</b> · ' + esc(r.pemeriksaan) + '</p>' + field('Jenis sampel', '<select class="select" data-f="jenis_sampel">' + opts(['Darah EDTA', 'Darah Utuh', 'Serum', 'Plasma', 'Urin', 'Tinja', 'Sputum', 'Swab / Kerokan', 'Lainnya'], r.sampel) + '</select>'),
+    buttons: [{ label: 'Batal', close: true }, { label: 'Catat sampel diambil', cls: 'primary', fn: async m => { await A('lab.sampel', { id_order: r.id_order, jenis_sampel: formData(m.body).jenis_sampel }, { msg: true }); m.close(); labDraw(); } }] });
+};
+ACT.lbhasil = async d => {
+  const r = S.labD.rows[+d.i], det = await A('lab.detail', { id_order: r.id_order }), selesai = det.order.status === 'selesai', kerja = (S.user.peran === PR || S.user.peran === SA) && !selesai;
+  const P = det.parameter, jk = det.pasien.jenis_kelamin;
+  const row = (p, i) => {
+    let inp;
+    if (!kerja) inp = '<b>' + esc(p.nilai || '—') + '</b>';
+    else if (p.tipe === 'pilihan') inp = '<select class="select" data-p="' + esc(p.id_param) + '" data-i="' + i + '">' + opts(p.pilihan, p.nilai, '— pilih —') + '</select>';
+    else inp = '<input class="input" data-p="' + esc(p.id_param) + '" data-i="' + i + '" ' + (p.tipe === 'angka' ? 'inputmode="decimal"' : '') + ' value="' + esc(p.nilai) + '" autocomplete="off">';
+    return '<tr><td><b>' + esc(p.nama) + '</b>' + (p.kode_loinc ? '<div class="small muted mono">LOINC ' + esc(p.kode_loinc) + '</div>' : '') + '</td><td style="min-width:150px">' + inp + '</td><td>' + esc(p.satuan) + '</td><td class="small">' + esc(p.ref) + '</td><td data-fl="' + i + '">' + labFlagB(p.flag || '') + '</td></tr>';
+  };
+  const m = modal({
+    title: (selesai ? 'Hasil — ' : 'Isi Hasil — ') + det.order.no_order, size: 'lg', body:
+      '<div class="pt-card" style="padding:0 0 12px"><div class="avatar">' + esc(initials(det.pasien.nama)) + '</div><div><b>' + esc(det.pasien.nama) + '</b> <span class="muted small">' + esc(det.pasien.umur) + ' th · ' + (jk === 'L' ? 'Laki-laki' : 'Perempuan') + '</span><div class="small muted">' + esc(det.pemeriksaan.nama) + ' · sampel ' + esc(det.order.jenis_sampel || '-') + ' ' + esc(String(det.order.waktu_sampel).slice(11, 16)) + '</div></div></div>' +
+      (det.order.catatan_klinis ? '<div class="alert info" style="margin-bottom:10px">' + ic('pulse') + '<span>Catatan klinis: ' + esc(det.order.catatan_klinis) + '</span></div>' : '') +
+      '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Parameter</th><th>Hasil</th><th>Satuan</th><th>Rujukan' + (selesai ? '' : ' (' + (jk === 'L' ? 'L' : 'P') + ')') + '</th><th>Ket.</th></tr></thead><tbody>' + P.map(row).join('') + '</tbody></table></div>' +
+      (kerja ? field('Catatan hasil (opsional)', '<input class="input" data-f="catatan" maxlength="500" value="' + esc(det.order.catatan_hasil) + '">') : (det.order.catatan_hasil ? '<p class="small muted">Catatan: ' + esc(det.order.catatan_hasil) + '</p>' : '')),
+    buttons: kerja ? [{ label: 'Tutup', close: true }, { label: 'Simpan draf', fn: async mm => { await simpan(mm, false); } }, { label: 'Selesaikan & finalkan', cls: 'primary', icon: 'check', fn: async mm => { await simpan(mm, true); } }] : [{ label: 'Tutup', close: true }, { label: 'Cetak', icon: 'print', fn: async () => { previewDok('lab', det.order.id_kunjungan); } }]
+  });
+  const ambil = () => { const o = {}; $$('[data-p]', m.body).forEach(el => { if (el.value !== '') o[el.dataset.p] = el.value; }); return o; };
+  async function simpan(mm, final) {
+    const rr = await AM('lab.hasil', { id_order: r.id_order, nilai: ambil(), catatan: formData(mm.body).catatan || '', final: final });
+    toast(rr.message, rr.data && rr.data.abnormal && rr.data.abnormal.length ? 'warn' : 'ok'); if (final) { mm.close(); labDraw(); }
+  }
+  if (kerja) $$('[data-p]', m.body).forEach(el => { const f = () => { const p = P[+el.dataset.i], c = $('[data-fl="' + el.dataset.i + '"]', m.body); if (c) c.innerHTML = labFlagB(labFlagLokal(p, el.value)); el.classList.toggle('err', labFlagLokal(p, el.value) === 'H' || labFlagLokal(p, el.value) === 'A'); }; el.addEventListener('input', f); el.addEventListener('change', f); f(); });
+};
+ACT.lbcetak = d => previewDok('lab', S.labD.rows[+d.i].id_kunjungan);
+ACT.lbbuka = d => { const r = S.labD.rows[+d.i]; modal({ title: 'Buka Kembali — ' + r.no_order, body: '<div class="alert warn" style="margin-bottom:10px">' + ic('alert') + '<span>Hasil yang sudah final dibuka agar bisa dikoreksi. Tindakan ini dicatat di log audit.</span></div>' + field('Alasan koreksi *', '<input class="input" data-f="alasan" maxlength="200">'), buttons: [{ label: 'Batal', close: true }, { label: 'Buka kembali', cls: 'danger', fn: async m => { await A('lab.buka', { id_order: r.id_order, alasan: formData(m.body).alasan }, { msg: true }); m.close(); labDraw(); } }] }); };
+ACT.lbbatal = d => { const r = S.labD.rows[+d.i]; modal({ title: 'Batalkan Order — ' + r.no_order, body: '<p style="margin-bottom:10px">' + esc(r.pemeriksaan) + ' · ' + esc(r.nama) + '</p>' + field('Alasan pembatalan *', '<input class="input" data-f="alasan" maxlength="200">'), buttons: [{ label: 'Tutup', close: true }, { label: 'Batalkan order', cls: 'danger', fn: async m => { await A('lab.batal', { id_order: r.id_order, alasan: formData(m.body).alasan }, { msg: true }); m.close(); labDraw(); } }] }); };
+
+/* ---------- Master pemeriksaan (Super Admin) ---------- */
+async function labMaster(b) {
+  const d = await A('lab.master', {}); S.labM = d;
+  const tanpaTarif = d.pemeriksaan.filter(x => x.aktif !== 'tidak' && !x.bertarif).length;
+  b.innerHTML = (tanpaTarif ? '<div class="alert warn" style="margin-bottom:12px">' + ic('alert') + '<span><b>' + tanpaTarif + ' pemeriksaan belum bertarif</b> sehingga belum bisa dipesan dokter. Klik “Ubah” lalu isi tarif.</span></div>' : '') +
+    '<div class="alert info" style="margin-bottom:12px">' + ic('shield') + '<span>Nilai rujukan dan kode LOINC awal bersifat umum. Sesuaikan dengan alat/laboratorium Anda; kode LOINC dipakai untuk SATUSEHAT dan yang kosong perlu dilengkapi.</span></div>' +
+    '<div class="card"><div class="card-h"><h3>Master pemeriksaan</h3><button class="btn sm primary" data-act="lmbaru">' + ic('plus', 'sm') + 'Pemeriksaan baru</button></div><div class="card-b flush">' + table([
+      { h: 'Pemeriksaan', f: r => '<b>' + esc(r.nama) + '</b><div class="small muted mono">' + esc(r.kode) + ' · ' + esc(r.kelompok) + ' · ' + esc(r.sampel) + '</div>' },
+      { h: 'Tarif', cls: 'right mono', f: r => r.bertarif ? rp(r.tarif) : badge('Belum bertarif', 'warn') },
+      { h: 'Parameter', f: r => r.parameter.length + ' parameter' + (r.parameter.some(p => !p.kode_loinc) ? '<div class="small muted">' + r.parameter.filter(p => !p.kode_loinc).length + ' tanpa LOINC</div>' : '') },
+      { h: 'Status', f: r => badge(r.aktif === 'tidak' ? 'Nonaktif' : 'Aktif', r.aktif === 'tidak' ? 'idle' : 'ok') },
+      { h: '', cls: 'right nowrap', f: (r, i) => '<button class="btn sm" data-act="lmedit" data-i="' + i + '">Ubah</button> <button class="btn sm" data-act="lmprm" data-i="' + i + '">Parameter</button>' }
+    ], d.pemeriksaan) + '</div></div>';
+}
+function labMasterModal(x) {
+  x = x || {}; const d = S.labM;
+  modal({ title: x.id_lab ? 'Ubah Pemeriksaan' : 'Pemeriksaan Baru', body:
+    '<div class="row">' + field('Nama *', '<input class="input" data-f="nama" maxlength="120" value="' + esc(x.nama) + '">') + field('Kode', '<input class="input" data-f="kode" maxlength="24" value="' + esc(x.kode) + '">') + '</div>' +
+    '<div class="row">' + field('Kelompok *', '<select class="select" data-f="kelompok">' + opts(d.kelompok, x.kelompok) + '</select>') + field('Jenis sampel', '<select class="select" data-f="sampel">' + opts(d.sampel, x.sampel || 'Serum') + '</select>') + '</div>' +
+    '<div class="row">' + field('Tarif (Rp)', '<input class="input" type="number" min="0" data-f="tarif" value="' + (x.bertarif ? esc(x.tarif) : '') + '" placeholder="mis. 25000">', x.id_layanan ? 'Mengubah tarif layanan yang tertaut (' + x.id_layanan + ').' : 'Membuat layanan tarif baru otomatis.') + field('Status', '<select class="select" data-f="aktif">' + opts([{ v: 'ya', l: 'Aktif' }, { v: 'tidak', l: 'Nonaktif' }], x.aktif === 'tidak' ? 'tidak' : 'ya') + '</select>') + '</div>',
+    buttons: [{ label: 'Batal', close: true }, { label: 'Simpan', cls: 'primary', fn: async m => { const f = formData(m.body); if (x.id_lab) f.id_lab = x.id_lab; if (f.tarif === '') delete f.tarif; await A('lab.pemeriksaan.simpan', f, { msg: true }); m.close(); labDraw(); } }] });
+}
+ACT.lmbaru = () => labMasterModal(null); ACT.lmedit = d => labMasterModal(S.labM.pemeriksaan[+d.i]);
+ACT.lmprm = d => {
+  const x = S.labM.pemeriksaan[+d.i];
+  const m = modal({ title: 'Parameter — ' + x.nama, size: 'xl', footer: false, body: '<div class="inline" style="justify-content:flex-end;margin-bottom:8px"><button class="btn sm primary" data-prm-new>' + ic('plus', 'sm') + 'Parameter baru</button></div><div id="prm-l"></div>' });
+  const draw = () => { $('#prm-l', m.body).innerHTML = table([
+    { h: 'Parameter', f: p => '<b>' + esc(p.nama) + '</b><div class="small muted">' + esc(p.tipe) + (p.tipe === 'pilihan' ? ': ' + esc(p.pilihan.join(', ')) : '') + '</div>' },
+    { h: 'Satuan', f: p => esc(p.satuan) },
+    { h: 'Rujukan L', cls: 'mono', f: p => p.tipe === 'angka' ? esc((p.ref_l_min === '' ? '' : p.ref_l_min) + ' – ' + (p.ref_l_max === '' ? '' : p.ref_l_max)) : esc(p.ref_teks) },
+    { h: 'Rujukan P', cls: 'mono', f: p => p.tipe === 'angka' && (p.ref_p_min !== '' || p.ref_p_max !== '') ? esc(p.ref_p_min + ' – ' + p.ref_p_max) : '<span class="muted">sama</span>' },
+    { h: 'LOINC', cls: 'mono', f: p => p.kode_loinc ? esc(p.kode_loinc) : badge('Kosong', 'warn') },
+    { h: '', cls: 'right', f: (p, i) => '<button class="btn sm" data-prm-edit="' + i + '">Ubah</button>' }
+  ], x.parameter, { stack: false }); $$('[data-prm-edit]', m.body).forEach(b => b.onclick = () => prmModal(x.parameter[+b.dataset.prmEdit])); };
+  const prmModal = p => {
+    p = p || {};
+    modal({ title: p.id_param ? 'Ubah Parameter' : 'Parameter Baru', size: 'lg', body:
+      '<div class="row">' + field('Nama parameter *', '<input class="input" data-f="nama" maxlength="100" value="' + esc(p.nama) + '">') + field('Tipe *', '<select class="select" data-f="tipe">' + opts([{ v: 'angka', l: 'Angka' }, { v: 'pilihan', l: 'Pilihan' }, { v: 'teks', l: 'Teks bebas' }], p.tipe || 'angka') + '</select>') + '</div>' +
+      '<div class="row">' + field('Satuan', '<input class="input" data-f="satuan" maxlength="30" value="' + esc(p.satuan) + '">') + field('Kode LOINC', '<input class="input" data-f="kode_loinc" maxlength="20" placeholder="mis. 718-7" value="' + esc(p.kode_loinc) + '">', 'Untuk SATUSEHAT. Kosongkan bila belum diketahui.') + '</div>' +
+      '<div class="row">' + field('Rujukan Laki-laki: min', '<input class="input" inputmode="decimal" data-f="ref_l_min" value="' + esc(p.ref_l_min) + '">') + field('maks', '<input class="input" inputmode="decimal" data-f="ref_l_max" value="' + esc(p.ref_l_max) + '">') + field('Rujukan Perempuan: min', '<input class="input" inputmode="decimal" data-f="ref_p_min" value="' + esc(p.ref_p_min) + '">', 'Kosongkan P bila sama dengan L.') + field('maks', '<input class="input" inputmode="decimal" data-f="ref_p_max" value="' + esc(p.ref_p_max) + '">') + '</div>' +
+      field('Nilai normal (untuk tipe pilihan/teks)', '<input class="input" data-f="ref_teks" maxlength="120" value="' + esc(p.ref_teks) + '">', 'Hasil yang berbeda dari nilai ini ditandai Abnormal.') +
+      field('Opsi pilihan (pisahkan dengan koma)', '<input class="input" data-f="pilihan" value="' + esc((p.pilihan || []).join(', ')) + '">') +
+      '<div class="row">' + field('Urutan', '<input class="input" type="number" data-f="urutan" value="' + esc(p.urutan || '') + '">') + field('Status', '<select class="select" data-f="aktif">' + opts([{ v: 'ya', l: 'Aktif' }, { v: 'tidak', l: 'Nonaktif' }], p.aktif === 'tidak' ? 'tidak' : 'ya') + '</select>') + '</div>',
+      buttons: [{ label: 'Batal', close: true }, { label: 'Simpan', cls: 'primary', fn: async mm => { const f = formData(mm.body); f.id_lab = x.id_lab; if (p.id_param) f.id_param = p.id_param; await A('lab.param.simpan', f, { msg: true }); mm.close(); m.close(); labDraw(); } }] });
+  };
+  $('[data-prm-new]', m.body).onclick = () => prmModal(null); draw();
+};
+
+/* ---------- Panel "Order lab" di halaman RME (dibungkus tanpa mengubah PAGES.rme) ---------- */
+const _rmeAsli = PAGES.rme;
+PAGES.rme = async function (v, p) {
+  await _rmeAsli(v, p);
+  if (!p || !p.id || !(S.user.peran === DR || S.user.peran === SA) || S.page !== 'rme') return;
+  const anchor = $('#rx-box', v); const kartuResep = anchor && anchor.closest('.card'); if (!kartuResep) return;
+  const kartu = document.createElement('div'); kartu.className = 'card'; kartu.id = 'lab-card'; kartu.style.marginTop = '14px'; kartuResep.after(kartu);
+  await labRmeDraw(p.id);
+};
+async function labRmeDraw(idK) {
+  const kartu = $('#lab-card'); if (!kartu) return;
+  const [mst, ord] = await Promise.all([A('lab.master', {}), A('lab.kunjungan', { id_kunjungan: idK })]); if (!$('#lab-card')) return;
+  S.labR = { mst: mst, ord: ord, idK: idK };
+  const dipesan = {}; ord.forEach(o => { if (o.status !== 'batal') dipesan[o.id_lab] = 1; });
+  const kel = mst.kelompok.map(k => ({ k: k, items: mst.pemeriksaan.filter(x => x.kelompok === k && !dipesan[x.id_lab]) })).filter(g => g.items.length);
+  kartu.innerHTML = '<div class="card-h"><h3>' + ic('flask', 'sm') + ' Laboratorium</h3>' + (ord.some(o => o.status === 'selesai') ? '<button class="btn sm" data-act="lrcetak">' + ic('print', 'sm') + 'Cetak hasil</button>' : '') + '</div><div class="card-b">' +
+    (ord.length ? ord.map(o => '<div style="margin-bottom:12px"><div class="inline" style="justify-content:space-between"><b>' + esc(o.pemeriksaan) + '</b><span>' + labSt(o.status) + (o.status === 'menunggu' ? ' <button class="btn sm icon-only" data-act="lrbatal" data-id="' + esc(o.id_order) + '" aria-label="Batalkan">' + ic('x', 'sm') + '</button>' : '') + '</span></div><div class="small muted mono">' + esc(o.no_order) + (o.pemeriksa ? ' · ' + esc(o.pemeriksa) : '') + '</div>' +
+      (o.hasil.length ? '<div class="tbl-wrap"><table class="tbl"><tbody>' + o.hasil.map(h => '<tr><td>' + esc(h.nama) + '</td><td class="mono"><b>' + esc(h.nilai) + '</b> ' + esc(h.satuan) + '</td><td class="small muted">' + esc(h.ref) + '</td><td>' + labFlagB(h.flag) + '</td></tr>').join('') + '</tbody></table></div>' : '') + '</div>').join('') : '<p class="muted small">Belum ada order lab untuk kunjungan ini.</p>') +
+    (kel.length ? '<details style="margin-top:8px"><summary class="fw6" style="cursor:pointer;min-height:36px">Pesan pemeriksaan baru</summary><div style="margin-top:8px">' + kel.map(g => '<div class="soap-h">' + esc(g.k) + '</div><div class="inline" style="margin-bottom:8px">' + g.items.map(x => '<label class="chk chip" style="min-height:36px"><input type="checkbox" data-lr="' + esc(x.id_lab) + '"' + (x.bertarif ? '' : ' disabled') + '>' + esc(x.nama) + (x.bertarif ? ' <span class="muted">' + rp(x.tarif) + '</span>' : ' <span class="muted">(tarif belum diatur)</span>') + '</label>').join('') + '</div>').join('') +
+      field('Catatan klinis untuk laboratorium', '<input class="input" id="lr-cat" maxlength="300" placeholder="mis. curiga anemia, demam 3 hari">') + '<button class="btn primary" data-act="lrpesan">' + ic('send', 'sm') + 'Pesan pemeriksaan</button></div></details>' : '') + '</div>';
+}
+ACT.lrpesan = async () => {
+  const ids = $$('[data-lr]:checked').map(x => x.dataset.lr); if (!ids.length) { toast('Pilih minimal satu pemeriksaan.', 'err'); return; }
+  await A('lab.order', { id_kunjungan: S.labR.idK, items: ids, catatan_klinis: ($('#lr-cat') || {}).value || '' }, { msg: true }); labRmeDraw(S.labR.idK);
+};
+ACT.lrbatal = async d => { if (!(await confirmBox('Batalkan order lab', 'Batalkan pesanan pemeriksaan ini?', 'Batalkan order', true))) return; await A('lab.batal', { id_order: d.id, alasan: 'Dibatalkan oleh dokter' }, { msg: true }); labRmeDraw(S.labR.idK); };
+ACT.lrcetak = () => previewDok('lab', S.labR.idK);
+
+/* ---------- Kasir: peringatan bila ada order lab belum selesai (tetap ditagihkan) ---------- */
+const _drawTagihanAsli = drawTagihan;
+drawTagihan = function () {
+  _drawTagihanAsli();
+  const t = S.ksT, box = $('#ks-det .card-b');
+  if (t && t.pending_lab && box) box.insertAdjacentHTML('afterbegin', '<div class="alert warn" style="margin-bottom:10px">' + ic('alert') + '<span>' + t.pending_lab + ' pemeriksaan lab belum selesai (tetap ditagihkan).</span></div>');
+};
+
 
 /* ============================================================
    INISIALISASI

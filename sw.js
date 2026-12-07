@@ -1,6 +1,6 @@
 /* Klinik Pro — Service Worker. Hanya meng-cache ASET STATIS.
    Permintaan ke Google Apps Script TIDAK PERNAH di-cache (data medis & sesi). */
-const VERSI = 'klinikpro-2.0.0-f3';
+const VERSI = 'klinikpro-2.0.0-f4';
 const ASET = ['./', './index.html', './css/style.css', './js/config.js', './js/app.js', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
