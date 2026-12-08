@@ -72,7 +72,7 @@ function loader(on) { loads = Math.max(0, loads + (on ? 1 : -1)); const el = $('
    - Pra-isi: login/F5 membawa halaman pertama sekaligus. Prefetch: idle + saat kursor/jari mendekat menu.
    - TULIS tidak pernah diulang otomatis; setelah tulis semua cache ditandai basi. */
 const READ_ = { 'app.ringkasan': 1, 'antrean.list': 1, 'antrean.saya': 1, 'kasir.antrean': 1, 'resep.antrean': 1, 'obat.list': 1, 'jadwal.list': 1, 'reservasi.list': 1, 'tindak.list': 1, 'pasien.list': 1, 'tarif.list': 1, 'dashboard.get': 1, 'stok.mutasi': 1, 'persetujuan.list': 1, 'user.list': 1, 'dokumen.list': 1, 'lab.master': 1, 'lab.antrean': 1 };
-const PASIF_ = { 'rme.get': 1, 'rme.saya': 1, 'pasien.cari': 1, 'kasir.tagihan': 1, 'audit.list': 1, 'pengaturan.get': 1, 'backup.daftar': 1, 'dokumen.kunjungan': 1, 'laporan.get': 1, 'dokumen.preview': 1, 'dokumen.pdf': 1, 'laporan.pdf': 1, 'laporan.catat': 1, 'tarif.list': 1, 'lab.detail': 1, 'lab.kunjungan': 1 };
+const PASIF_ = { 'rme.get': 1, 'rme.saya': 1, 'pasien.cari': 1, 'kasir.tagihan': 1, 'audit.list': 1, 'pengaturan.get': 1, 'backup.daftar': 1, 'dokumen.kunjungan': 1, 'laporan.get': 1, 'dokumen.preview': 1, 'dokumen.pdf': 1, 'laporan.pdf': 1, 'laporan.catat': 1, 'tarif.list': 1, 'lab.detail': 1, 'lab.kunjungan': 1, 'ss.status': 1, 'ss.antrean': 1, 'ss.ref.list': 1, 'ss.log': 1 };
 const Cache = {
   c: {}, inflight: {}, reval: {}, epoch: 0,
   key(a, p) { return a + '|' + JSON.stringify(p || {}); },
@@ -1309,6 +1309,121 @@ drawTagihan = function () {
   _drawTagihanAsli();
   const t = S.ksT, box = $('#ks-det .card-b');
   if (t && t.pending_lab && box) box.insertAdjacentHTML('afterbegin', '<div class="alert warn" style="margin-bottom:10px">' + ic('alert') + '<span>' + t.pending_lab + ' pemeriksaan lab belum selesai (tetap ditagihkan).</span></div>');
+};
+
+
+/* ============================================================
+   MODUL SATUSEHAT (Fase 5) — tab baru di Administrasi + penghubung pasien otomatis.
+   Tidak mengubah halaman lama: membungkus PAGES.admin / adDraw / AM.
+   ============================================================ */
+const SS_STATUS = { belum: ['Belum dikirim', 'idle'], selesai: ['Terkirim', 'ok'], perlu_data: ['Perlu data', 'warn'], gagal: ['Gagal', 'err'], sebagian: ['Sebagian', 'info'], terkirim: ['Terkirim', 'ok'], dilewati: ['Dilewati', 'warn'], tertunda: ['Tertunda', 'info'] };
+const ssB = s => { const x = SS_STATUS[s] || [s, 'idle']; return badge(x[0], x[1]); };
+const _adDrawAsli = adDraw;
+adDraw = async function () { if (S.ad && S.ad.tab === 'satusehat') return ssDraw(); return _adDrawAsli(); };
+const _adminAsli = PAGES.admin;
+PAGES.admin = async function (v, p) {
+  await _adminAsli(v, p);
+  const tabs = $('.tabs', v); if (tabs && !$('[data-t=satusehat]', tabs)) tabs.insertAdjacentHTML('beforeend', '<button class="tab" data-act="adtab" data-t="satusehat">SATUSEHAT</button>');
+  $$('.tabs .tab', v).forEach(x => x.classList.toggle('active', x.dataset.t === S.ad.tab));
+};
+const _AMasli = AM;                                   // pasien baru/diubah dengan NIK → hubungkan ke SATUSEHAT diam-diam (NIK tidak disimpan)
+AM = async function (action, payload) {
+  const r = await _AMasli(action, payload);
+  if (action === 'pasien.simpan' && payload && payload.nik && r && r.data && r.data.pasien) {
+    A('ss.pasien.hubungkan', { no_rm: r.data.pasien.no_rm, nik: payload.nik }, { quiet: true }).then(() => toast('Pasien terhubung ke SATUSEHAT.', 'ok')).catch(() => { });
+  }
+  return r;
+};
+
+async function ssDraw() {
+  const b = $('#ad-body'); if (!b) return; S.ss = S.ss || { tab: 'antrean', f: '' };
+  $$('.tabs .tab').forEach(x => x.classList.toggle('active', x.dataset.t === 'satusehat'));
+  const st = await A('ss.status', {}); if (S.ad.tab !== 'satusehat') return; S.ssSt = st; const k = st.konfig;
+  const subs = [['antrean', 'Antrean kirim'], ['konfig', 'Konfigurasi'], ['dokter', 'Dokter & lokasi'], ['obat', 'Obat (KFA)'], ['tindakan', 'Tindakan (ICD-9)'], ['lab', 'Lab (LOINC)'], ['pasien', 'Hubungkan pasien']];
+  b.innerHTML = '<div class="grid g-kpi" style="margin-bottom:14px">' +
+    [['Integrasi', k.aktif ? 'Aktif' : 'Tidak aktif', k.env === 'PROD' ? 'PRODUKSI' : 'Sandbox'], ['Terkirim', st.ringkas.selesai, 'kunjungan'], ['Perlu data', st.ringkas.perlu_data, 'lengkapi data'], ['Gagal', st.ringkas.gagal, 'kirim ulang'], ['Belum diproses', st.belum_dikirim, 'dari ' + st.kunjungan_layak + ' kunjungan layak']].map(x => '<div class="card kpi" style="padding:12px 16px"><div class="lbl">' + x[0] + '</div><div class="val" style="font-size:22px">' + esc(x[1]) + '</div><span class="small muted">' + esc(x[2]) + '</span></div>').join('') + '</div>' +
+    (!k.siap ? '<div class="alert warn" style="margin-bottom:12px">' + ic('alert') + '<span>Konfigurasi belum lengkap. Isi Organization ID, Client ID, dan Client Secret di tab <b>Konfigurasi</b>.</span></div>' : '') +
+    (k.aktif && !st.trigger ? '<div class="alert info" style="margin-bottom:12px">' + ic('clock') + '<span>Pengiriman otomatis belum terpasang. Jalankan <span class="mono">setupTriggerSatusehat()</span> sekali dari editor Apps Script, atau kirim manual lewat tombol “Proses sekarang”.</span></div>' : '') +
+    '<div class="seg" style="margin-bottom:12px;flex-wrap:wrap">' + subs.map(s => '<button data-act="sstab" data-t="' + s[0] + '" class="' + (S.ss.tab === s[0] ? 'active' : '') + '">' + s[1] + '</button>').join('') + '</div><div id="ss-body"></div>';
+  await ssSub();
+}
+ACT.sstab = d => { S.ss.tab = d.t; $$('.seg button[data-t]').forEach(x => x.classList.toggle('active', x.dataset.t === d.t)); ssSub(); };
+async function ssSub() {
+  const b = $('#ss-body'); if (!b) return; const t = S.ss.tab;
+  if (t === 'konfig') return ssKonfigUi(b);
+  if (t === 'antrean') {
+    const d = await A('ss.antrean', { status: S.ss.f }); S.ssA = d.rows;
+    b.innerHTML = '<div class="card"><div class="card-h"><h3>Kunjungan selesai → SATUSEHAT</h3><div class="inline"><select class="select" style="width:auto;min-height:36px" id="ss-f" aria-label="Filter status">' + opts([{ v: '', l: 'Semua status' }, { v: 'belum', l: 'Belum dikirim' }, { v: 'perlu_data', l: 'Perlu data' }, { v: 'gagal', l: 'Gagal' }, { v: 'sebagian', l: 'Sebagian' }, { v: 'selesai', l: 'Terkirim' }], S.ss.f) + '</select><button class="btn sm primary" data-act="sskirim">' + ic('send', 'sm') + 'Proses sekarang</button></div></div><div class="card-b flush">' + table([
+      { h: 'Kunjungan', f: r => '<b>' + esc(r.nama) + '</b><div class="small muted">' + tglId(r.tanggal) + ' · ' + esc(r.dokter) + '</div>' },
+      { h: 'Status', f: r => ssB(r.status) + (r.ringkas ? '<div class="small muted">' + esc(r.ringkas) + '</div>' : '') },
+      { h: 'Data yang kurang', f: r => r.kurang.length ? '<div class="small" style="color:var(--warn)">' + r.kurang.slice(0, 3).map(esc).join('<br>') + (r.kurang.length > 3 ? '<br>+' + (r.kurang.length - 3) + ' lainnya' : '') + '</div>' : '<span class="muted">—</span>' },
+      { h: '', cls: 'right nowrap', f: (r, i) => '<button class="btn sm" data-act="ssdetail" data-i="' + i + '">Detail</button> <button class="btn sm" data-act="sskirim" data-i="' + i + '">' + (r.status === 'selesai' ? 'Cek ulang' : 'Kirim ulang') + '</button>' }
+    ], d.rows, { empty: 'Belum ada kunjungan selesai pada periode kirim.' }) + '</div></div>';
+    $('#ss-f').addEventListener('change', e => { S.ss.f = e.target.value; ssSub(); });
+    return;
+  }
+  if (t === 'pasien') return ssPasienUi(b);
+  const d = await A('ss.ref.list', {}); S.ssR = d;
+  if (t === 'dokter') {
+    b.innerHTML = '<div class="alert info" style="margin-bottom:12px">' + ic('shield') + '<span>Nomor IHS dicari dari NIK, lalu <b>hanya nomor IHS yang disimpan</b>. NIK tidak disimpan di mana pun.</span></div><div class="card"><div class="card-b flush">' + table([
+      { h: 'Dokter', f: r => '<b>' + esc(r.nama) + '</b><div class="small muted">' + esc(r.poli) + (r.sip ? ' · SIP ' + esc(r.sip) : '') + '</div>' },
+      { h: 'Nomor IHS', f: r => r.ihs ? '<span class="mono">' + esc(r.ihs) + '</span>' : badge('Belum terhubung', 'warn') },
+      { h: 'ID Location poli', f: r => '<input class="input" style="min-height:36px" data-ssk="lokasi" data-ref="' + esc(r.user_id) + '" value="' + esc(r.lokasi) + '" placeholder="UUID Location dari SATUSEHAT" aria-label="ID Location ' + esc(r.nama) + '">' },
+      { h: '', cls: 'right nowrap', f: (r, i) => '<button class="btn sm" data-act="ssrefsimpan" data-i="' + i + '" data-tipe="lokasi" data-nama="' + esc(r.poli) + '">Simpan lokasi</button> <button class="btn sm primary" data-act="sshubdok" data-i="' + i + '">' + (r.ihs ? 'Hubungkan ulang' : 'Hubungkan (NIK)') + '</button>' }
+    ], d.dokter) + '</div></div>';
+  } else {
+    const cfg = { obat: { rows: d.obat, ref: 'id_obat', kode: 'kfa', nama: 'nama', ph: 'mis. 93001019', h: 'Kode KFA', sub: r => esc(r.satuan) }, tindakan: { rows: d.tindakan, ref: 'id_layanan', kode: 'icd9', nama: 'nama', ph: 'mis. 93.94', h: 'Kode ICD-9-CM', sub: r => esc(r.kategori) }, lab: { rows: d.lab, ref: 'id_lab', kode: 'loinc', nama: 'nama', ph: 'LOINC panel/tes, mis. 58410-2', h: 'LOINC pemeriksaan', sub: r => r.jumlah_param + ' parameter' + (r.param_tanpa_loinc ? ' · <b style="color:var(--warn)">' + r.param_tanpa_loinc + ' tanpa LOINC</b> (isi di Laboratorium → Master)' : '') } }[t];
+    b.innerHTML = (t === 'lab' ? '<div class="alert info" style="margin-bottom:12px">' + ic('flask') + '<span>Pemeriksaan dengan satu parameter memakai LOINC parameter itu. Paket (mis. Darah Lengkap) memerlukan LOINC panel di sini. LOINC tiap parameter diisi di Laboratorium → Master.</span></div>' : '') +
+      '<div class="card"><div class="card-b flush">' + table([{ h: t === 'obat' ? 'Obat' : t === 'tindakan' ? 'Tindakan' : 'Pemeriksaan', f: r => '<b>' + esc(r[cfg.nama]) + '</b><div class="small muted">' + cfg.sub(r) + '</div>' }, { h: cfg.h, f: r => '<input class="input mono" style="min-height:36px" data-ssk="' + t + '" data-ref="' + esc(r[cfg.ref]) + '" value="' + esc(r[cfg.kode]) + '" placeholder="' + esc(cfg.ph) + '" aria-label="' + esc(cfg.h + ' ' + r[cfg.nama]) + '">' }, { h: 'Status', f: r => r[cfg.kode] ? badge('Terisi', 'ok') : badge('Kosong', 'warn') }, { h: '', cls: 'right', f: (r, i) => '<button class="btn sm" data-act="ssrefsimpan" data-i="' + i + '" data-tipe="' + t + '" data-nama="' + esc(r[cfg.nama]) + '">Simpan</button>' }], cfg.rows) + '</div></div>';
+  }
+}
+ACT.ssrefsimpan = async d => {
+  const inp = $('[data-ssk="' + d.tipe + '"][data-ref]', $('#ss-body')); const rows = { lokasi: S.ssR.dokter, obat: S.ssR.obat, tindakan: S.ssR.tindakan, lab: S.ssR.lab }[d.tipe], key = { lokasi: 'user_id', obat: 'id_obat', tindakan: 'id_layanan', lab: 'id_lab' }[d.tipe], row = rows[+d.i];
+  const el = $$('[data-ssk="' + d.tipe + '"]', $('#ss-body')).filter(x => x.dataset.ref === row[key])[0];
+  await A('ss.ref.simpan', { tipe: d.tipe, ref: row[key], kode: el.value.trim(), nama: d.nama }, { msg: true });
+  const t = S.ss.tab; await ssSub();
+};
+ACT.sshubdok = d => {
+  const r = S.ssR.dokter[+d.i];
+  modal({ title: 'Hubungkan Dokter — ' + r.nama, body: '<div class="alert info" style="margin-bottom:10px">' + ic('shield') + '<span>NIK dipakai sekali untuk mencari nomor IHS di SATUSEHAT, lalu <b>tidak disimpan</b>.</span></div>' + field('NIK dokter (16 digit)', '<input class="input" inputmode="numeric" maxlength="16" data-f="nik" autocomplete="off">'),
+    buttons: [{ label: 'Batal', close: true }, { label: 'Cari & hubungkan', cls: 'primary', fn: async m => { await A('ss.dokter.hubungkan', { user_id: r.user_id, nik: formData(m.body).nik }, { msg: true }); m.close(); ssSub(); } }] });
+};
+async function ssPasienUi(b) {
+  b.innerHTML = '<div class="alert info" style="margin-bottom:12px">' + ic('shield') + '<span>Pasien baru yang diinput dengan NIK otomatis terhubung. Untuk pasien lama, cari lalu masukkan NIK satu kali. NIK tidak disimpan; hanya nomor IHS.</span></div><div class="card"><div class="card-b"><input class="input" id="ssp-q" type="search" placeholder="Nama / No. RM pasien…" aria-label="Cari pasien"></div><div class="card-b flush" id="ssp-l"></div></div>';
+  $('#ssp-q').addEventListener('input', debounce(async () => { const q = $('#ssp-q').value.trim(); if (q.length < 2) { $('#ssp-l').innerHTML = ''; return; } const rs = await A('pasien.cari', { q: q }, { quiet: true }).catch(() => []); S.sspR = rs; $('#ssp-l').innerHTML = table([{ h: 'Pasien', f: r => '<b>' + esc(r.nama) + '</b><div class="small muted mono">' + esc(r.no_rm) + '</div>' }, { h: '', cls: 'right', f: (r, i) => '<button class="btn sm primary" data-act="sshubpas" data-i="' + i + '">Hubungkan (NIK)</button>' }], rs, { empty: 'Tidak ditemukan.' }); }, 300));
+}
+ACT.sshubpas = d => {
+  const r = S.sspR[+d.i];
+  modal({ title: 'Hubungkan Pasien — ' + r.nama, body: field('NIK pasien (16 digit)', '<input class="input" inputmode="numeric" maxlength="16" data-f="nik" autocomplete="off">', 'Tidak disimpan; hanya nomor IHS yang disimpan.'), buttons: [{ label: 'Batal', close: true }, { label: 'Cari & hubungkan', cls: 'primary', fn: async m => { await A('ss.pasien.hubungkan', { no_rm: r.no_rm, nik: formData(m.body).nik }, { msg: true }); m.close(); } }] });
+};
+function ssKonfigUi(b) {
+  const k = S.ssSt.konfig;
+  b.innerHTML = '<div class="grid g-2" style="align-items:start"><div class="card"><div class="card-h"><h3>Kredensial SATUSEHAT</h3>' + (k.siap ? badge('Lengkap', 'ok') : badge('Belum lengkap', 'warn')) + '</div><div class="card-b" id="ssk">' +
+    field('Lingkungan', '<select class="select" data-f="env">' + opts([{ v: 'STG', l: 'Sandbox / Staging (uji)' }, { v: 'PROD', l: 'Produksi' }], k.env) + '</select>', 'Mulai dari Sandbox. Produksi hanya setelah uji sandbox lulus.') +
+    field('Organization ID', '<input class="input" data-f="org_id" value="' + esc(k.org_id) + '" autocomplete="off">') + field('Client ID', '<input class="input" data-f="client_id" value="' + esc(k.client_id) + '" autocomplete="off">') +
+    field('Client Secret', '<input class="input" type="password" data-f="client_secret" autocomplete="new-password" placeholder="' + (k.client_secret_set ? 'Tersimpan (' + esc(k.client_secret_masked) + ') — kosongkan bila tidak diubah' : 'Tempel client secret') + '">', 'Disimpan di Script Properties, tidak pernah ditampilkan lagi.') + '</div></div>' +
+    '<div class="card"><div class="card-h"><h3>Pengiriman</h3></div><div class="card-b" id="ssk2">' +
+    field('Kirim data sejak tanggal', '<input class="input" type="date" data-f="mulai" value="' + esc(k.mulai) + '">', 'Kunjungan sebelum tanggal ini tidak dikirim. Wajib untuk Produksi.') +
+    '<label class="chk" style="margin-bottom:8px"><input type="checkbox" data-f="aktif" ' + (k.aktif ? 'checked' : '') + '> Aktifkan pengiriman ke SATUSEHAT</label>' +
+    '<details style="margin-top:6px"><summary class="fw6" style="cursor:pointer;min-height:36px">Relay IP tetap (opsional)</summary>' + field('URL relay (https)', '<input class="input" data-f="relay_url" value="' + esc(k.relay_url) + '" placeholder="https://relay.klinik.id/proxy">', 'Isi bila SATUSEHAT mewajibkan IP tetap. Kosong = langsung dari Apps Script.') + field('Kunci relay', '<input class="input" type="password" data-f="relay_key" autocomplete="new-password" placeholder="' + (k.relay_key_set ? 'Tersimpan — kosongkan bila tidak diubah' : '') + '">') + '</details></div></div></div>' +
+    '<div class="inline" style="justify-content:flex-end;margin-top:14px"><button class="btn" data-act="ssuji">' + ic('check', 'sm') + 'Uji koneksi</button><button class="btn primary" data-act="sskonf">Simpan konfigurasi</button></div>';
+}
+ACT.sskonf = async () => {
+  const f = Object.assign(formData($('#ssk')), formData($('#ssk2'))); if (!f.client_secret) delete f.client_secret; if (!f.relay_key) delete f.relay_key;
+  if (f.env === 'PROD' && f.aktif === 'ya' && !(await confirmBox('Aktifkan PRODUKSI', 'Data pasien nyata akan dikirim ke SATUSEHAT produksi sejak ' + (f.mulai || '(tanggal belum diisi)') + '. Pastikan uji sandbox sudah lulus.', 'Ya, aktifkan produksi', true))) return;
+  await A('ss.konfig.simpan', f, { msg: true }); ssDraw();
+};
+ACT.ssuji = async () => { const r = await AM('ss.uji', {}); toast(r.message, r.data && r.data.organisasi ? 'ok' : 'warn'); };
+ACT.sskirim = async d => {
+  const id = d.i !== undefined ? S.ssA[+d.i].id_kunjungan : '';
+  const r = await AM('ss.kirim', id ? { id_kunjungan: id } : {}); toast(r.message, r.data && r.data.gagal ? 'warn' : 'ok'); ssSub(); ssDrawKpiRefresh();
+};
+function ssDrawKpiRefresh() { A('ss.status', {}, { quiet: true }).then(st => { S.ssSt = st; }).catch(() => { }); }
+ACT.ssdetail = async d => {
+  const r = S.ssA[+d.i], x = await A('ss.log', { id_kunjungan: r.id_kunjungan });
+  modal({ title: 'Detail SATUSEHAT — ' + r.nama, size: 'xl', footer: false, body:
+    (x.kekurangan.length ? '<div class="alert warn" style="margin-bottom:12px">' + ic('alert') + '<span><b>Data wajib belum lengkap:</b><br>' + x.kekurangan.map(esc).join('<br>') + '</span></div>' : '<div class="alert ok" style="margin-bottom:12px">' + ic('check') + '<span>Data wajib lengkap.</span></div>') +
+    table([{ h: 'Resource', f: b => '<b>' + esc(b.tipe) + '</b><div class="small muted">' + esc(b.ref) + '</div>' }, { h: 'Status', f: b => ssB(b.status) + (b.percobaan ? '<div class="small muted">' + b.percobaan + 'x gagal</div>' : '') }, { h: 'ID SATUSEHAT', cls: 'mono small', f: b => esc(b.resource_id) }, { h: 'Pesan', cls: 'small', f: b => esc(b.pesan) }, { h: 'Waktu', cls: 'small nowrap', f: b => esc(String(b.waktu).slice(0, 16)) }], x.baris, { empty: 'Belum ada percobaan kirim.' }) });
 };
 
 
