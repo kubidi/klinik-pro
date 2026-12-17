@@ -72,7 +72,7 @@ function loader(on) { loads = Math.max(0, loads + (on ? 1 : -1)); const el = $('
    - Pra-isi: login/F5 membawa halaman pertama sekaligus. Prefetch: idle + saat kursor/jari mendekat menu.
    - TULIS tidak pernah diulang otomatis; setelah tulis semua cache ditandai basi. */
 const READ_ = { 'app.ringkasan': 1, 'antrean.list': 1, 'antrean.saya': 1, 'kasir.antrean': 1, 'resep.antrean': 1, 'obat.list': 1, 'jadwal.list': 1, 'reservasi.list': 1, 'tindak.list': 1, 'pasien.list': 1, 'tarif.list': 1, 'dashboard.get': 1, 'stok.mutasi': 1, 'persetujuan.list': 1, 'user.list': 1, 'dokumen.list': 1, 'lab.master': 1, 'lab.antrean': 1 };
-const PASIF_ = { 'rme.get': 1, 'rme.saya': 1, 'pasien.cari': 1, 'kasir.tagihan': 1, 'audit.list': 1, 'pengaturan.get': 1, 'backup.daftar': 1, 'dokumen.kunjungan': 1, 'laporan.get': 1, 'dokumen.preview': 1, 'dokumen.pdf': 1, 'laporan.pdf': 1, 'laporan.catat': 1, 'tarif.list': 1, 'lab.detail': 1, 'lab.kunjungan': 1, 'ss.status': 1, 'ss.antrean': 1, 'ss.ref.list': 1, 'ss.log': 1 };
+const PASIF_ = { 'rme.get': 1, 'rme.saya': 1, 'pasien.cari': 1, 'kasir.tagihan': 1, 'audit.list': 1, 'pengaturan.get': 1, 'backup.daftar': 1, 'dokumen.kunjungan': 1, 'laporan.get': 1, 'dokumen.preview': 1, 'dokumen.pdf': 1, 'laporan.pdf': 1, 'laporan.catat': 1, 'tarif.list': 1, 'lab.detail': 1, 'lab.kunjungan': 1, 'ss.status': 1, 'ss.antrean': 1, 'ss.ref.list': 1, 'ss.log': 1, 'notif.status': 1, 'notif.antrean': 1, 'crm.list': 1, 'crm.interaksi.list': 1, 'blast.list': 1, 'blast.preview': 1 };
 const Cache = {
   c: {}, inflight: {}, reval: {}, epoch: 0,
   key(a, p) { return a + '|' + JSON.stringify(p || {}); },
@@ -1425,6 +1425,130 @@ ACT.ssdetail = async d => {
     (x.kekurangan.length ? '<div class="alert warn" style="margin-bottom:12px">' + ic('alert') + '<span><b>Data wajib belum lengkap:</b><br>' + x.kekurangan.map(esc).join('<br>') + '</span></div>' : '<div class="alert ok" style="margin-bottom:12px">' + ic('check') + '<span>Data wajib lengkap.</span></div>') +
     table([{ h: 'Resource', f: b => '<b>' + esc(b.tipe) + '</b><div class="small muted">' + esc(b.ref) + '</div>' }, { h: 'Status', f: b => ssB(b.status) + (b.percobaan ? '<div class="small muted">' + b.percobaan + 'x gagal</div>' : '') }, { h: 'ID SATUSEHAT', cls: 'mono small', f: b => esc(b.resource_id) }, { h: 'Pesan', cls: 'small', f: b => esc(b.pesan) }, { h: 'Waktu', cls: 'small nowrap', f: b => esc(String(b.waktu).slice(0, 16)) }], x.baris, { empty: 'Belum ada percobaan kirim.' }) });
 };
+
+
+/* ============================================================
+   MODUL KONTAK & WHATSAPP (Fase 6): antrean pesan, CRM kontak, pesan massal (blast), pengaturan Fonnte.
+   Menu baru; tidak mengubah halaman lama.
+   ============================================================ */
+NAV.splice(NAV.findIndex(n => n.id === 'laporan'), 0, { id: 'crm', t: 'Kontak & WhatsApp', i: 'send', r: [SA, PR], g: 'Administrasi' });
+const NT_STATUS = { antri: ['Antre', 'warn'], terkirim: ['Diterima Fonnte', 'ok'], gagal: ['Gagal', 'err'], batal: ['Batal', 'idle'] };
+const ntB = s => { const x = NT_STATUS[s] || [s, 'idle']; return badge(x[0], x[1]); };
+PAGES.crm = async function (v) {
+  const adm = S.user.peran === SA; S.nt = S.nt || { tab: 'antrean', f: '', c: { q: '', tag: '', status_wa: '', opt_out: '' } };
+  if (!adm && (S.nt.tab === 'blast' || S.nt.tab === 'atur')) S.nt.tab = 'antrean';
+  const subs = [['antrean', 'Antrean pesan'], ['kontak', 'Kontak']].concat(adm ? [['blast', 'Pesan massal'], ['atur', 'Pengaturan']] : []);
+  v.innerHTML = '<div class="page-head"><div><h1>Kontak &amp; WhatsApp</h1><div class="sub">Antrean notifikasi otomatis, daftar kontak pasien, dan pesan massal.</div></div></div><div class="seg" style="margin-bottom:12px;flex-wrap:wrap" id="nt-seg">' + subs.map(s => '<button data-act="nttab" data-t="' + s[0] + '" class="' + (S.nt.tab === s[0] ? 'active' : '') + '">' + s[1] + '</button>').join('') + '</div><div id="nt-body"></div>';
+  await ntDraw();
+};
+ACT.nttab = d => { S.nt.tab = d.t; $$('#nt-seg button').forEach(b => b.classList.toggle('active', b.dataset.t === d.t)); ntDraw(); };
+async function ntDraw() { const t = S.nt.tab; if (t === 'antrean') return ntAntrean(); if (t === 'kontak') return ntKontak(); if (t === 'blast') return ntBlast(); return ntAtur(); }
+
+/* ---------- Antrean pesan ---------- */
+async function ntAntrean() {
+  const b = $('#nt-body'); if (!b) return; const adm = S.user.peran === SA;
+  const [st, d] = await Promise.all([A('notif.status', {}), A('notif.antrean', { status: S.nt.f })]); if (S.page !== 'crm') return; S.ntA = d.rows;
+  b.innerHTML = '<div class="grid g-kpi" style="margin-bottom:12px">' + [['Menunggu dikirim', st.hitung.antri], ['Diterima Fonnte hari ini', st.hitung.terkirim_hari_ini], ['Gagal', st.hitung.gagal], ['Status', st.konfig.aktif ? (st.dijeda ? 'Dijeda' : 'Aktif') : 'Tidak aktif']].map(x => '<div class="card kpi" style="padding:12px 16px"><div class="lbl">' + x[0] + '</div><div class="val" style="font-size:22px">' + esc(x[1]) + '</div></div>').join('') + '</div>' +
+    (st.dijeda ? '<div class="alert err" style="margin-bottom:12px">' + ic('alert') + '<span>Pengiriman dijeda: <b>' + esc(st.galat) + '</b>. Pesan tetap antre dan terkirim otomatis setelah masalah teratasi (periksa token dan koneksi perangkat WhatsApp di Fonnte).</span></div>' : '') +
+    (!st.konfig.aktif ? '<div class="alert info" style="margin-bottom:12px">' + ic('send') + '<span>Notifikasi Fonnte belum aktif; pesan memakai jalur lama. ' + (adm ? 'Aktifkan di tab Pengaturan.' : 'Hubungi Super Admin.') + '</span></div>' : '') +
+    (st.konfig.aktif && !st.trigger && adm ? '<div class="alert info" style="margin-bottom:12px">' + ic('clock') + '<span>Pengiriman otomatis belum terpasang. Jalankan <span class="mono">setupTriggerNotif()</span> sekali dari editor Apps Script.</span></div>' : '') +
+    '<div class="card"><div class="card-h"><h3>Pesan terbaru</h3><div class="inline"><select class="select" style="width:auto;min-height:36px" id="nt-f" aria-label="Filter status">' + opts([{ v: '', l: 'Semua' }, { v: 'antri', l: 'Antre' }, { v: 'terkirim', l: 'Diterima Fonnte' }, { v: 'gagal', l: 'Gagal' }, { v: 'batal', l: 'Batal' }], S.nt.f) + '</select>' + (adm ? '<button class="btn sm primary" data-act="ntproses">' + ic('send', 'sm') + 'Proses sekarang</button>' : '') + '</div></div><div class="card-b flush">' + table([
+      { h: 'Waktu', cls: 'mono nowrap small', f: r => esc(String(r.dibuat).slice(5, 16)) },
+      { h: 'Penerima', f: r => '<b>' + esc(r.nama) + '</b><div class="small muted mono">' + esc(r.no_tujuan) + '</div>' },
+      { h: 'Jenis', f: r => esc(r.event) + (r.blast ? ' <span class="chip">massal</span>' : '') },
+      { h: 'Status', f: r => ntB(r.status) + (r.percobaan ? '<div class="small muted">' + r.percobaan + 'x dicoba</div>' : '') + (r.status === 'gagal' ? '<div class="small" style="color:var(--err)">' + esc(r.respon) + '</div>' : '') },
+      { h: '', cls: 'right nowrap', f: (r, i) => (r.status === 'gagal' ? '<button class="btn sm" data-act="ntulang" data-i="' + i + '">Kirim ulang</button>' : '') + (r.status === 'antri' ? '<button class="btn sm icon-only" data-act="ntbatal" data-i="' + i + '" aria-label="Batalkan">' + ic('x', 'sm') + '</button>' : '') }
+    ], d.rows, { empty: 'Belum ada pesan.' }) + '</div></div>';
+  $('#nt-f').addEventListener('change', e => { S.nt.f = e.target.value; ntAntrean(); });
+}
+ACT.ntproses = async () => { const r = await AM('notif.proses', {}); toast(r.message, r.data && r.data.gagal ? 'warn' : 'ok'); ntAntrean(); };
+ACT.ntulang = async d => { await A('notif.ulang', { id_antrian: S.ntA[+d.i].id_antrian }, { msg: true }); ntAntrean(); };
+ACT.ntbatal = async d => { await A('notif.batal', { id_antrian: S.ntA[+d.i].id_antrian }, { msg: true }); ntAntrean(); };
+
+/* ---------- Kontak (CRM) ---------- */
+async function ntKontak() {
+  const b = $('#nt-body'); if (!b) return; const c = S.nt.c;
+  b.innerHTML = '<div class="card" style="margin-bottom:12px"><div class="card-b"><div class="row" style="align-items:end"><div class="field" style="margin:0"><input class="input" id="ck-q" type="search" placeholder="Nama / No. RM / nomor WA…" value="' + esc(c.q) + '" aria-label="Cari kontak"></div><select class="select" id="ck-tag" aria-label="Tag"></select><select class="select" id="ck-st" aria-label="Status WhatsApp">' + opts([{ v: '', l: 'Semua status WA' }, { v: 'Terdaftar', l: 'Terdaftar WA' }, { v: 'Tidak Terdaftar', l: 'Tidak terdaftar' }, { v: 'belum', l: 'Belum dicek' }], c.status_wa) + '</select><select class="select" id="ck-oo" aria-label="Opt-out">' + opts([{ v: '', l: 'Semua' }, { v: 'ya', l: 'Opt-out' }, { v: 'tidak', l: 'Bukan opt-out' }], c.opt_out) + '</select></div><div class="inline" style="margin-top:10px"><button class="btn sm" data-act="cksync">' + ic('refresh', 'sm') + 'Sinkronkan kontak</button><button class="btn sm" data-act="ckcek">' + ic('check', 'sm') + 'Cek nomor WhatsApp (50 sekali)</button><span class="spacer"></span><span class="small muted" id="ck-info"></span></div></div></div><div class="card"><div class="card-b flush" id="ck-l"></div></div>';
+  const load = async () => {
+    const d = await A('crm.list', { q: c.q, tag: c.tag, status_wa: c.status_wa, opt_out: c.opt_out }, { quiet: true }); S.ckR = d.rows;
+    $('#ck-tag').innerHTML = opts(d.tag, c.tag, 'Semua tag'); $('#ck-info').textContent = d.total + ' kontak · ' + d.ringkas.opt_out + ' opt-out · ' + d.ringkas.tidak_terdaftar + ' tidak terdaftar WA · ' + d.ringkas.belum_dicek + ' belum dicek';
+    $('#ck-l').innerHTML = table([
+      { h: 'Kontak', f: r => '<b>' + esc(r.nama) + '</b><div class="small muted mono">' + esc(r.no_rm) + '</div>' + (r.tag.length ? '<div style="margin-top:4px">' + r.tag.map(t => '<span class="chip">' + esc(t) + '</span>').join(' ') + '</div>' : '') },
+      { h: 'WhatsApp', f: r => '<span class="mono">' + esc(r.no_wa || '—') + '</span><div>' + (r.status_wa === 'Terdaftar' ? badge('Terdaftar', 'ok') : r.status_wa === 'Tidak Terdaftar' ? badge('Tidak terdaftar', 'err') : badge('Belum dicek', 'idle')) + (r.duplikat ? ' <span class="chip err" title="Nomor sama dipakai kontak lain">nomor ganda</span>' : '') + '</div>' },
+      { h: 'Persetujuan', f: r => (r.consent ? badge('Setuju WA', 'ok') : badge('Tidak setuju', 'warn')) + (r.opt_out === 'ya' ? '<div>' + badge('Opt-out', 'err') + '</div>' : '') },
+      { h: 'Pesan keluar', cls: 'right mono', f: r => r.pesan_keluar + (r.terakhir ? '<div class="small muted">' + tglId(r.terakhir) + '</div>' : '') },
+      { h: '', cls: 'right', f: (r, i) => '<button class="btn sm" data-act="ckdetail" data-i="' + i + '">Detail</button>' }
+    ], d.rows, { empty: 'Belum ada kontak. Klik “Sinkronkan kontak” untuk mengambil dari data pasien.' });
+  };
+  S.ckLoad = load; await load();
+  const re = debounce(() => { c.q = $('#ck-q').value; c.tag = $('#ck-tag').value; c.status_wa = $('#ck-st').value; c.opt_out = $('#ck-oo').value; load().catch(() => { }); }, 300);
+  ['#ck-q', '#ck-tag', '#ck-st', '#ck-oo'].forEach(s => $(s).addEventListener(s === '#ck-q' ? 'input' : 'change', re));
+}
+ACT.cksync = async () => { await A('crm.sync', {}, { msg: true }); S.ckLoad(); };
+ACT.ckcek = async () => { const r = await AM('crm.cekwa', {}); toast(r.message, 'ok'); S.ckLoad(); };
+ACT.ckdetail = async d => {
+  const r = S.ckR[+d.i], inter = await A('crm.interaksi.list', { no_rm: r.no_rm });
+  const m = modal({ title: 'Kontak — ' + r.nama, size: 'lg', body:
+    '<div class="muted small mono" style="margin-bottom:10px">' + esc(r.no_rm) + ' · ' + esc(r.no_wa || 'tanpa nomor') + '</div>' + field('Tag (pisahkan koma)', '<input class="input" data-f="tag" value="' + esc(r.tag.join(', ')) + '" placeholder="mis. diabetes, lansia">') + field('Catatan', '<textarea class="textarea" data-f="catatan" style="min-height:60px">' + esc(r.catatan) + '</textarea>') +
+    '<label class="chk"><input type="checkbox" data-f="opt_out" ' + (r.opt_out === 'ya' ? 'checked' : '') + '> Opt-out: jangan kirim pesan WhatsApp (otomatis maupun massal)</label>' +
+    '<h4 style="margin:12px 0 6px">Riwayat interaksi</h4><div class="card-b flush" style="max-height:200px;overflow:auto;border:1px solid var(--border);border-radius:8px">' + (inter.length ? inter.map(i => '<div class="qrow" style="display:block;padding:8px 12px"><span class="chip">' + esc(i.kanal) + ' · ' + esc(i.arah) + '</span> <span class="small muted">' + esc(String(i.tanggal).slice(0, 16)) + ' · ' + esc(i.oleh) + '</span><div class="small">' + esc(i.ringkasan) + '</div></div>').join('') : empty('Belum ada interaksi.', 'inbox')) + '</div>' +
+    '<h4 style="margin:12px 0 6px">Catat interaksi baru</h4><div class="row" style="grid-template-columns:140px 140px 1fr"><select class="select" id="ci-k">' + opts([{ v: 'telepon', l: 'Telepon' }, { v: 'kunjungan', l: 'Kunjungan' }, { v: 'WA', l: 'WhatsApp' }, { v: 'lain', l: 'Lainnya' }]) + '</select><select class="select" id="ci-a">' + opts([{ v: 'masuk', l: 'Masuk' }, { v: 'keluar', l: 'Keluar' }]) + '</select><input class="input" id="ci-r" placeholder="Ringkasan singkat…" maxlength="500"></div><button class="btn sm" style="margin-top:8px" data-ci-add>' + ic('plus', 'sm') + 'Tambah catatan</button>',
+    buttons: [{ label: 'Tutup', close: true }, { label: 'Simpan kontak', cls: 'primary', fn: async mm => { const f = formData(mm.body); await A('crm.simpan', { no_rm: r.no_rm, tag: f.tag, catatan: f.catatan, opt_out: f.opt_out }, { msg: true }); mm.close(); S.ckLoad(); } }] });
+  $('[data-ci-add]', m.body).onclick = run(async () => { await A('crm.interaksi.tambah', { no_rm: r.no_rm, kanal: $('#ci-k', m.body).value, arah: $('#ci-a', m.body).value, ringkasan: $('#ci-r', m.body).value }, { msg: true }); m.close(); S.ckLoad(); });
+};
+
+/* ---------- Pesan massal (blast) ---------- */
+async function ntBlast() {
+  const b = $('#nt-body'); if (!b) return; S.nb = S.nb || {};
+  const [lst, kt] = await Promise.all([A('blast.list', {}), A('crm.list', { q: '__' }, { quiet: true }).catch(() => ({ tag: [] }))]);
+  b.innerHTML = '<div class="grid g-2" style="align-items:start"><div class="card"><div class="card-h"><h3>Buat pesan massal</h3></div><div class="card-b" id="bl-f">' +
+    '<div class="alert info" style="margin-bottom:10px">' + ic('shield') + '<span>Hanya dikirim ke pasien yang <b>setuju menerima WhatsApp</b> dan tidak opt-out. Nomor ganda dikirim sekali; nomor tidak terdaftar WhatsApp dilewati. Pengiriman bertahap pada jam kirim.</span></div>' +
+    field('Judul (internal)', '<input class="input" data-f="judul" maxlength="80" placeholder="mis. Edukasi hipertensi Desember">') + field('Isi pesan', '<textarea class="textarea" data-f="pesan" maxlength="1000" style="min-height:96px" placeholder="Halo {nama}, ayo cek tekanan darah rutin di {klinik}."></textarea>', 'Variabel: {nama} {klinik}. Tulis pesan yang relevan dan tidak berlebihan agar nomor klinik aman.') +
+    '<h4 style="margin:8px 0">Sasaran</h4><div class="row">' + field('Tag kontak', '<select class="select" data-f="tag">' + opts(kt.tag || [], '', 'Semua') + '</select>') + field('Penjamin', '<select class="select" data-f="penjamin">' + opts([{ v: '', l: 'Semua' }, { v: 'umum', l: 'Umum' }, { v: 'bpjs', l: 'BPJS' }, { v: 'asuransi', l: 'Asuransi' }], '') + '</select>') + field('Jenis kelamin', '<select class="select" data-f="jk">' + opts([{ v: '', l: 'Semua' }, { v: 'L', l: 'Laki-laki' }, { v: 'P', l: 'Perempuan' }], '') + '</select>') + '</div>' +
+    '<div class="row">' + field('Kunjungan terakhir sejak', '<input class="input" type="date" data-f="sejak">') + field('Umur min', '<input class="input" type="number" min="0" data-f="umur_min">') + field('Umur maks', '<input class="input" type="number" min="0" data-f="umur_max">') + '</div>' +
+    '<h4 style="margin:8px 0">Pengiriman</h4><div class="row">' + field('Ukuran batch', '<select class="select" data-f="ukuran_batch">' + opts([10, 20, 50], 10) + '</select>', 'Pesan per putaran.') + field('Jeda min (dtk)', '<input class="input" type="number" min="2" data-f="jeda_min" value="3">') + field('Jeda maks (dtk)', '<input class="input" type="number" min="2" data-f="jeda_max" value="8">') + '</div>' +
+    '<div id="bl-pv" style="margin:8px 0"></div><div class="inline"><button class="btn" data-act="blpv">' + ic('eye', 'sm') + 'Pratinjau penerima</button><button class="btn primary" data-act="blbuat" id="bl-go" disabled>' + ic('send', 'sm') + 'Jadwalkan pengiriman</button></div></div></div>' +
+    '<div class="card"><div class="card-h"><h3>Riwayat pesan massal</h3></div><div class="card-b flush">' + table([
+      { h: 'Pesan', f: r => '<b>' + esc(r.judul) + '</b><div class="small muted">' + tglId(r.tanggal) + ' · batch ' + r.batch + ' · jeda ' + esc(r.jeda) + '</div>' },
+      { h: 'Progres', f: r => '<div class="progress" style="margin-bottom:4px"><i style="width:' + (r.total ? Math.round((r.terkirim + r.gagal + r.batal) / r.total * 100) : 0) + '%"></i></div><span class="small">' + r.terkirim + ' terkirim · ' + r.antri + ' antre · ' + r.gagal + ' gagal / ' + r.total + '</span>' },
+      { h: 'Status', f: r => badge(r.status, r.status === 'Berjalan' ? 'info' : r.status === 'Selesai' ? 'ok' : 'idle') },
+      { h: '', cls: 'right', f: (r, i) => r.status === 'Berjalan' ? '<button class="btn sm danger" data-act="blhenti" data-i="' + i + '">Hentikan</button>' : '' }
+    ], lst, { empty: 'Belum ada pesan massal.' }) + '</div></div></div>';
+  S.blL = lst; S.nb.ok = false;
+  $('#bl-f').addEventListener('input', () => { S.nb.ok = false; $('#bl-go').disabled = true; });
+}
+function blForm() { const f = formData($('#bl-f')), filter = {}; ['tag', 'penjamin', 'jk', 'sejak', 'umur_min', 'umur_max'].forEach(k => { if (f[k] !== '' && f[k] !== undefined) filter[k] = f[k]; }); return { f: f, filter: filter }; }
+ACT.blpv = async () => {
+  const x = blForm(), d = await A('blast.preview', { filter: x.filter }); S.nb.jumlah = d.akan_dikirim; S.nb.ok = d.akan_dikirim > 0; const k = d.kecuali;
+  $('#bl-pv').innerHTML = '<div class="alert ' + (d.akan_dikirim ? 'ok' : 'warn') + '">' + ic(d.akan_dikirim ? 'check' : 'alert') + '<span><b>' + d.akan_dikirim + ' penerima</b> dari ' + d.cocok + ' pasien yang cocok.<br><span class="small">Dikecualikan: ' + k.tanpa_persetujuan + ' tanpa persetujuan · ' + k.opt_out + ' opt-out · ' + k.tanpa_nomor + ' tanpa nomor · ' + k.tidak_terdaftar_wa + ' tidak terdaftar WA · ' + k.nomor_ganda + ' nomor ganda</span>' + (d.contoh.length ? '<br><span class="small">Contoh: ' + d.contoh.map(esc).join(', ') + '</span>' : '') + '</span></div>';
+  $('#bl-go').disabled = !S.nb.ok;
+};
+ACT.blbuat = async () => {
+  const x = blForm(); if (!S.nb.ok) { toast('Lakukan pratinjau penerima terlebih dahulu.', 'err'); return; }
+  if (!(await confirmBox('Jadwalkan pesan massal', 'Pesan akan dikirim ke ' + S.nb.jumlah + ' pasien secara bertahap pada jam kirim. Lanjutkan?', 'Ya, jadwalkan'))) return;
+  await A('blast.buat', { judul: x.f.judul, pesan: x.f.pesan, filter: x.filter, jumlah: S.nb.jumlah, konfirmasi: true, ukuran_batch: x.f.ukuran_batch, jeda_min: x.f.jeda_min, jeda_max: x.f.jeda_max }, { msg: true }); ntBlast();
+};
+ACT.blhenti = async d => { const r = S.blL[+d.i]; if (!(await confirmBox('Hentikan pesan massal', 'Pesan yang belum terkirim pada “' + r.judul + '” akan dibatalkan.', 'Hentikan', true))) return; await A('blast.henti', { id_blast: r.id_blast }, { msg: true }); ntBlast(); };
+
+/* ---------- Pengaturan (Super Admin) ---------- */
+async function ntAtur() {
+  const b = $('#nt-body'); if (!b) return; const st = await A('notif.status', {}), k = st.konfig;
+  b.innerHTML = '<div class="grid g-2" style="align-items:start"><div class="card"><div class="card-h"><h3>Fonnte</h3>' + (k.siap ? badge('Aktif', 'ok') : badge('Belum aktif', 'warn')) + '</div><div class="card-b" id="na-a">' +
+    field('Penyedia', '<select class="select" data-f="provider">' + opts([{ v: 'fonnte', l: 'Fonnte' }, { v: 'generik', l: 'API generik (jalur lama)' }], k.provider) + '</select>') +
+    field('Token Fonnte', '<input class="input" type="password" data-f="token" autocomplete="new-password" placeholder="' + (k.token_set ? 'Tersimpan (' + esc(k.token_masked) + ') — kosongkan bila tidak diubah' : 'Tempel token dari dashboard Fonnte') + '">', 'Disimpan di Script Properties, tidak pernah ditampilkan lagi.') +
+    '<label class="chk"><input type="checkbox" data-f="aktif" ' + (k.aktif ? 'checked' : '') + '> Aktifkan antrean notifikasi WhatsApp</label>' +
+    '<div class="row">' + field('Jam kirim pesan massal: mulai', '<input class="input" type="number" min="0" max="23" data-f="blast_mulai" value="' + esc(k.blast_mulai) + '">') + field('selesai', '<input class="input" type="number" min="1" max="24" data-f="blast_selesai" value="' + esc(k.blast_selesai) + '">') + '</div>' +
+    '<h4 style="margin:10px 0 4px">Kirim pesan otomatis untuk kejadian</h4>' + k.events.map(e => '<label class="chk"><input type="checkbox" data-m="' + e.kode + '" ' + (k.matriks[e.kode] ? 'checked' : '') + '> ' + esc(e.label) + '</label>').join('') +
+    '<h4 style="margin:12px 0 4px">Uji kirim</h4><div class="inline" style="flex-wrap:nowrap"><input class="input" id="na-hp" inputmode="tel" placeholder="Nomor WA tujuan, mis. 0812…"><button class="btn" data-act="natest">Kirim uji</button></div></div></div>' +
+    '<div class="card"><div class="card-h"><h3>Template pesan</h3></div><div class="card-b" id="na-t">' + k.events.map(e => field(e.label, '<textarea class="textarea" data-t="' + e.kode + '" style="min-height:70px" maxlength="600">' + esc(k.template[e.kode]) + '</textarea>')).join('') +
+    '<p class="small muted">Variabel: {nama} {klinik}; antrean: {no_antrean} {poli} {dokter}; pengingat: {tanggal} {jam} {dokter}. Pesan hasil lab tidak boleh memuat nilai hasil.</p></div></div></div>' +
+    '<div class="inline" style="justify-content:flex-end;margin-top:14px"><button class="btn primary" data-act="nasimpan">Simpan pengaturan</button></div>';
+}
+ACT.nasimpan = async () => {
+  const f = formData($('#na-a')), matriks = {}, template = {}; $$('[data-m]', $('#na-a')).forEach(el => { matriks[el.dataset.m] = el.checked; }); $$('[data-t]', $('#na-t')).forEach(el => { template[el.dataset.t] = el.value; });
+  if (!f.token) delete f.token; await A('notif.konfig.simpan', Object.assign(f, { matriks: matriks, template: template }), { msg: true }); ntAtur();
+};
+ACT.natest = async () => { const r = await AM('notif.uji', { target: $('#na-hp').value }); toast(r.message, 'ok'); };
 
 
 /* ============================================================
